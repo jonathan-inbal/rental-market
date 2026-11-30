@@ -1,0 +1,65 @@
+# Synthetic demonstration, not empirically calibrated.
+[run]
+initial_stabilized_share = "input"
+initialization = "matching"
+scenario = "buyout_reset"
+months = 36
+seed = 123
+data_dir = "../data/example"
+save_dir = "../save"
+
+[economy]
+renovation_horizon_months = 240 # legacy demonstration uses post-construction months
+suburbs_occupancy_base = "all_units"
+monthly_nonhousing_expenses = 0.0 # Preserve the small legacy example.
+income_reference_mode = "current"
+surplus_utility_reference = "zero"
+maintenance_rent_share = 0.0 # Preserve the small legacy example.
+randomize_initial_degradation_timing = false
+randomize_initial_renovation_timing = true
+inflation_rate = 0.03 # effective annual maintenance inflation (3%)
+immigration_rate = 0.005 # annual arrivals / initial household count (0.5%)
+outside_option_mode = "initial_average" # reference suburban housing from the opening city
+annual_cap = 0.02
+review_interval = 12
+horizon = 36
+annual_discount_rate = 0.07 # effective annual; shared by tenants and landlords
+buyout_payout_years = 10.0 # 120 monthly payments per completed buyout
+turnover_cost = 500.0
+bargaining_share = 0.5
+utility_tolerance = 0.000001
+root_tolerance = 0.0000001
+search_limit = "all"
+outside_rent = 700.0
+outside_quality = 0.7
+outside_attributes = { amenity = -0.8, access = -0.4 }
+
+[pricing]
+vacancy_discount_rate = 0.02 # monthly reduction after the first vacant listing month
+lookback_months = 12
+comparable_evidence = "signed_contracts" # historical preset
+minimum_observations = 3
+acceptance_intercept = 2.1972245773362196 # log(9): p(market estimate)=0.9
+acceptance_slope = 6.666666666666667
+grid_min_multiplier = 0.5
+grid_max_multiplier = 1.5
+grid_points = 41
+
+[components]
+utility = "log_housing"
+consumption = "income_budget"
+search = "uniform"
+pricing = "logistic"
+valuation = "frozen"
+landlord_valuation = "annuity"
+bargaining = "split_surplus"
+
+[[income_changes]]
+month = 13
+multiplier = 1.04
+tenant_id = "*"
+
+[[income_changes]]
+month = 25
+multiplier = 1.04
+tenant_id = "*"

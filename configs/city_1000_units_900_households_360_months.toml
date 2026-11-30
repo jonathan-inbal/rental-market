@@ -1,0 +1,126 @@
+# Synthetic demonstration, not empirically calibrated.
+[run]
+initial_stabilized_share = 0.50
+initialization = "matching"
+scenario = "buyout_reset"
+months = 360
+seed = 123
+data_dir = "../data/city_1000_units_900_households_grid9_quality10_zero_cash"
+save_dir = "../save"
+
+[economy]
+renovation_evidence = "shared_profit"
+suburbs_occupancy_base = "all_units"
+monthly_nonhousing_expenses = 0.0 # Preserve this earlier calibration.
+income_reference_mode = "current"
+surplus_utility_reference = "zero"
+maintenance_rent_share = 0.0 # Preserve this earlier calibration.
+attachment_max_bonus = 0.5
+tenant_moving_cost_income_share = 0.20
+tenant_moving_cost_months = 24
+suburbs_pricing_mode = "median_ratio"
+suburbs_ratio_min = 0.5
+suburbs_ratio_max = 5.0
+suburbs_ratio_occupancy_low = 0.70
+suburbs_ratio_occupancy_high = 0.95
+suburbs_ratio_at_low = 1.0
+suburbs_ratio_at_high = 0.7
+spending_utility_multiplier = 2.0 # weight on actual income remaining after rent
+commuting_enabled = true
+core_neighborhood_id = "N5"
+core_workplace_share = 0.75
+core_commute_min = 20.0
+core_commute_max = 40.0
+adjacent_commute_min = 25.0
+adjacent_commute_max = 35.0
+commute_diagonal_adjacency = false
+same_neighborhood_commute = 10.0
+suburbs_peripheral_commute = 60.0
+suburbs_core_commute = 90.0
+commute_utility_strength = 1.5
+commute_income_sensitivity = 1.0
+renovation_horizon_months = 120
+renovation_enabled = true
+renovation_valuation_mode = "incremental"
+renovation_quality_gains = [1.0, 2.0, 3.0]
+renovation_rent_multipliers = [4.0, 10.0, 20.0]
+renovation_durations = [2, 4, 6]
+renovation_cooldown_months = 120
+randomize_initial_renovation_timing = true
+degradation_enabled = true
+degradation_interval_months = 120
+degradation_quality_loss = 1.0
+minimum_quality = 1.0
+maximum_quality = 10.0
+preference_noise_std = 0.1 # multiplicative log-space spread of initial tastes
+suburbs_maintenance_floor_enabled = false # Apply the occupancy ratio directly.
+suburbs_affinity_mean = 0.0 # additive monthly utility in the suburbs
+suburbs_affinity_std = 1.0 # broad fixed tastes: positive favors suburbs, negative favors city
+neighborhood_income_effect = 2.0 # score adjustment per log income ratio to current city mean
+neighborhood_income_feedback_start_month = 0
+neighborhood_income_feedback_after_matching = true
+income_preference_sensitivity = 1.0 # exponent on total-income / current-city-income
+inflation_rate = 0.03 # effective annual maintenance inflation (3%)
+immigration_rate = 0.005 # annual arrivals / initial household count (0.5%)
+outside_option_mode = "initial_average" # reference suburban housing from the opening city
+annual_cap = 0.02
+review_interval = 12
+horizon = 36
+annual_discount_rate = 0.07 # effective annual; shared by tenants and landlords
+buyout_payout_years = 20.0 # 240 monthly payments per completed buyout
+buyout_landlord_years = 20.0
+buyout_tenant_forecast = "payout"
+renewal_timing = "expiry"
+tenant_information_rule = "uniform"
+tenant_information_min = 0.25
+tenant_information_max = 0.75
+landlord_information_rule = "uniform"
+landlord_information_min = 0.25
+landlord_information_max = 0.75
+turnover_cost = 500.0
+bargaining_share = 0.5
+utility_tolerance = 0.000001
+root_tolerance = 0.0000001
+search_limit = "all" # only used in legacy search mode
+outside_rent = 700.0
+outside_quality = 1.4
+outside_attributes = { amenity = -0.8, access = -0.4 }
+
+[pricing]
+opening_rent_rule = "shared_profit"
+withdrawal_rule = "vacancy_duration"
+vacancy_deadline_months = 24
+reserve_horizon_months = 240
+rental_horizon_rule = "term_plus_vacancy"
+opening_horizon_months = 12 # months beyond expected vacancy
+vacancy_forecast_limit_months = 36 # exposure window for protected listings
+occupied_rent_cap_multiple = 1.20
+vacancy_discount_rate = 0.02 # monthly reduction once the opening vacancy forecast has elapsed
+lookback_months = 24
+comparable_evidence = "transactions_and_inventory"
+renewal_discount = 0.0
+minimum_observations = 3
+acceptance_intercept = 2.1972245773362196 # log(9): p(market estimate)=0.9
+acceptance_slope = 6.666666666666667
+grid_min_multiplier = 0.5
+grid_max_multiplier = 1.5
+grid_points = 41
+
+[components]
+utility = "income_sensitive"
+consumption = "income_budget"
+search = "uniform"
+pricing = "neighborhood_comparables"
+valuation = "frozen"
+landlord_valuation = "funded_profit"
+bargaining = "split_surplus"
+
+[[income_changes]]
+month = 13
+multiplier = 1.04
+tenant_id = "*"
+
+[[income_changes]]
+month = 25
+multiplier = 1.04
+tenant_id = "*"

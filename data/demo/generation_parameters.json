@@ -1,0 +1,16 @@
+{
+  "output_dir": "data/demo",
+  "apartments": 120,
+  "neighborhoods": 3,
+  "occupancy": 0.8,
+  "stabilized_share": 0.7,
+  "months": 36,
+  "entries_per_month": 2,
+  "seed": 456,
+  "min_reference_rent": 1000.0,
+  "max_reference_rent": 2200.0,
+  "min_income": 4000.0,
+  "max_income": 7500.0,
+  "landlord_cash": 150000.0,
+  "operating_cost": 350.0
+}

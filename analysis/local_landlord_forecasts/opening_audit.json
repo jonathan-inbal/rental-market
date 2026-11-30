@@ -1,0 +1,144 @@
+{
+  "source": "save/rental_horizon_verification/36_months/20261130T091109_838160Z_buyout_reset_seed123/initial_state.json",
+  "scenario": "buyout_reset",
+  "opening": {
+    "opening_posted_rents": {
+      "count": 900,
+      "p10": 2524.7365600328235,
+      "median": 3301.535485808696,
+      "p90": 4060.996878069009
+    },
+    "signed_rents": {
+      "count": 540,
+      "p10": 2398.3153199490657,
+      "median": 2909.694473807178,
+      "p90": 3434.571710604165
+    },
+    "remaining_asking_rents": {
+      "count": 360,
+      "p10": 3454.188736206,
+      "median": 3814.693352244419,
+      "p90": 4144.194416967723
+    },
+    "ordinary_unregulated_floors_after_assessment": {
+      "count": 450,
+      "p10": 1049.1769195696559,
+      "median": 1324.2915425416277,
+      "p90": 1700.3105799955251
+    },
+    "reserve_monthly_opportunity_value": {
+      "count": 900,
+      "p10": 2262.98264986816,
+      "median": 3084.408229713,
+      "p90": 4663.059753812068
+    },
+    "reserve_upkeep_plus_opportunity": {
+      "count": 900,
+      "p10": 3199.2432704076036,
+      "median": 4273.169454678668,
+      "p90": 5769.423957343421
+    },
+    "neighborhood_counts": {
+      "N1": {
+        "admitted": 100,
+        "leased": 53,
+        "competing_vacancies": 47,
+        "dormant": 100
+      },
+      "N2": {
+        "admitted": 100,
+        "leased": 44,
+        "competing_vacancies": 56,
+        "dormant": 100
+      },
+      "N3": {
+        "admitted": 100,
+        "leased": 68,
+        "competing_vacancies": 32,
+        "dormant": 100
+      },
+      "N4": {
+        "admitted": 100,
+        "leased": 50,
+        "competing_vacancies": 50,
+        "dormant": 100
+      },
+      "N5": {
+        "admitted": 100,
+        "leased": 100,
+        "competing_vacancies": 0,
+        "dormant": 100
+      },
+      "N6": {
+        "admitted": 100,
+        "leased": 57,
+        "competing_vacancies": 43,
+        "dormant": 100
+      },
+      "N7": {
+        "admitted": 100,
+        "leased": 57,
+        "competing_vacancies": 43,
+        "dormant": 100
+      },
+      "N8": {
+        "admitted": 100,
+        "leased": 52,
+        "competing_vacancies": 48,
+        "dormant": 100
+      },
+      "N9": {
+        "admitted": 100,
+        "leased": 59,
+        "competing_vacancies": 41,
+        "dormant": 100
+      }
+    }
+  },
+  "fixed_opening_ask_expected_vacant_months": {
+    "p10": 2.281724592972364,
+    "median": 3.5153918747847888,
+    "p90": 4.235254453504016
+  },
+  "fixed_opening_ask_signing_probability": {
+    "p10": 0.05605862563156859,
+    "median": 0.08066086526168262,
+    "p90": 0.16096512864961582
+  },
+  "hypothetical_fresh_ask": {
+    "p10": 4765.524286663486,
+    "median": 5177.838942302369,
+    "p90": 6302.821589882602
+  },
+  "hypothetical_fresh_expected_vacant_months": {
+    "p10": 5.524047372201529,
+    "median": 6.855974188748288,
+    "p90": 8.010660314584108
+  },
+  "hypothetical_fresh_quotes_at_upper_grid_edge": 356,
+  "assessed_vacancies": 360,
+  "median_predicted_36_month_profit_at_price_multiple": {
+    "1.0": 42079.320863323956,
+    "1.25": 48075.65871511008,
+    "1.5": 52955.80483074908,
+    "1.75": 55787.757582757506,
+    "2.0": 55995.67402257652
+  },
+  "visible_signed_quality_matches": {
+    "p10": 0.0,
+    "median": 2.0,
+    "p90": 11.0
+  },
+  "visible_unlet_rivals": {
+    "p10": 13.0,
+    "median": 21.0,
+    "p90": 32.10000000000002
+  },
+  "assessed_dormant_units": 900,
+  "observed_and_profitable_reserves": 0,
+  "reserve_incremental_pv": {
+    "p10": -423094.480114883,
+    "median": -225973.59947808718,
+    "p90": -135801.4304609735
+  }
+}

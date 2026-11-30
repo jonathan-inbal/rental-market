@@ -1,0 +1,10 @@
+{
+  "status": "proposal_only",
+  "lower_ratio": 0.5,
+  "upper_ratio": 5.0,
+  "reference_occupancy": 0.7,
+  "odds_coefficient": 8.0,
+  "curvature": 0.4714090933609943,
+  "second_anchor_occupancy": 0.95,
+  "second_anchor_ratio": 0.7
+}

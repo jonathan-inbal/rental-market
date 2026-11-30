@@ -1,0 +1,111 @@
+import csv
+import math
+import unittest
+from dataclasses import replace
+from tempfile import TemporaryDirectory
+from pathlib import Path
+from common import config, Simulation, ROOT
+from rental_abm.suburbs_pricing import rent_ratio
+from rental_abm.config import load_saved_config
+
+
+class SuburbsRatioTests(unittest.TestCase):
+    def simulation(self, **kw):
+        return Simulation(config(suburbs_pricing_mode='median_ratio',**kw))
+
+    def test_anchors_bounds_monotonicity_and_endpoints(self):
+        e=config().economy
+        for occupancy,expected in ((0,5),(.7,1),(.95,.7),(1,.5)):
+            self.assertAlmostEqual(rent_ratio(occupancy,e),expected)
+        values=[rent_ratio(k/1000,e) for k in range(1001)]
+        self.assertTrue(all(a>b for a,b in zip(values,values[1:])))
+        self.assertTrue(all(.5<=v<=5 for v in values))
+        for bad in (-.1,1.1,float('nan')):
+            with self.assertRaises(ValueError):rent_ratio(bad,e)
+
+    def test_uses_median_of_occupied_unregulated_contracts_and_no_drift(self):
+        s=self.simulation()
+        # Only A3 is an unregulated occupied unit. A1/A2 are regulated;
+        # vacant A6's rent and all listing quotes are excluded.
+        self.assertEqual(s.city.suburbs_pricing_median,1800)
+        self.assertAlmostEqual(s.outside_rent,1800*rent_ratio(.5,s.config.economy))
+        starting=s.outside_rent
+        for month in range(1,13):s.city.month=month;s._update_suburbs_rent()
+        self.assertAlmostEqual(s.outside_rent,starting)
+        s.city.apartments['A6'].last_rent=999999
+        s.city.month=13;s._update_suburbs_rent()
+        self.assertAlmostEqual(s.outside_rent,starting)
+
+    def test_standard_occupancy_counts_withdrawn_and_renovating_units(self):
+        from rental_abm.config import load_config
+
+        for path in (ROOT/'configs').glob('*.toml'):
+            with self.subTest(config=path.name):
+                economy = load_config(path).economy
+                self.assertEqual(economy.suburbs_occupancy_base, "all_units")
+                self.assertEqual(economy.suburbs_pricing_mode, "median_ratio")
+                self.assertFalse(economy.suburbs_maintenance_floor_enabled)
+        s = self.simulation(suburbs_occupancy_base="all_units")
+        s.city.apartments["A5"].withdrawn = True
+        s.city.apartments["A6"].renovation_end_month = 3
+        s.city.apartments["A6"].renovation_quality_gain = 1.
+        s.city.month = 1
+        s._update_suburbs_rent()
+        self.assertEqual(s.city.suburbs_pricing_occupancy, 3/6)
+        self.assertEqual(s.events[-1]["pricing_stock_count"], 6)
+        self.assertAlmostEqual(s.outside_rent, 1800*rent_ratio(3/6, s.config.economy))
+        s.city.assert_invariants()
+
+    def test_changing_median_reprices_immediately_and_floor_can_override(self):
+        s=self.simulation(suburbs_maintenance_floor_enabled=True,suburbs_initial_maintenance_cost=3000)
+        self.assertEqual(s.outside_rent,3000)
+        s.city.apartments['A3'].last_rent=4000;s.city.leases['A3'].rent=4000
+        s.city.month=1;s._update_suburbs_rent()
+        self.assertAlmostEqual(s.outside_rent,4000*rent_ratio(.5,s.config.economy))
+        self.assertFalse(s.events[-1]['floor_binding'])
+
+    def test_last_median_is_used_if_no_unregulated_contracts_remain(self):
+        s=self.simulation();t=s.city.tenants['T3']
+        del s.city.leases['A3'];t.apartment_id=None;t.status='prospect'
+        s.city.month=1;s._update_suburbs_rent()
+        self.assertEqual(s.city.suburbs_pricing_median,1800)
+        self.assertEqual(s.city.suburbs_median_source,'last_observed_unregulated_median')
+        self.assertAlmostEqual(s.outside_rent,1800*rent_ratio(2/6,s.config.economy))
+
+    def test_fully_stabilized_city_has_an_occupancy_adjusted_quote(self):
+        cfg=config('stabilized',suburbs_pricing_mode='median_ratio')
+        from rental_abm.initialization import load_city
+        city=load_city(cfg)
+        for a in city.apartments.values():a.stabilized=True
+        s=Simulation(cfg,city=city)
+        initial_quote=s.outside_rent
+        self.assertEqual(s.city.suburbs_pricing_median,1500)
+        self.assertEqual(s.city.suburbs_median_source,'occupied_city_leases')
+        self.assertAlmostEqual(initial_quote,1500*rent_ratio(.5,cfg.economy))
+        s.city.month=1;s._update_suburbs_rent()
+        self.assertEqual(s.outside_rent,initial_quote)
+        for tenant in list(city.tenants.values()):
+            if tenant.apartment_id is not None:
+                s.transactions.move(tenant.id,None,s.outside_rent)
+        s.city.month=2;s._update_suburbs_rent()
+        self.assertEqual(s.outside_rent,1500*5)
+        self.assertEqual(s.city.suburbs_median_source,'last_city_rent_reference')
+
+    def test_invalid_parameter_order_is_rejected(self):
+        for kw in ({'suburbs_ratio_max':1},{'suburbs_ratio_min':.7},
+                   {'suburbs_ratio_occupancy_low':.95},{'suburbs_ratio_at_low':.6},
+                   {'suburbs_ratio_at_high':float('nan')},{'suburbs_occupancy_base':'bad'}):
+            with self.assertRaises(ValueError):config(**kw).validate()
+
+    def test_ratio_and_reference_logs_replay(self):
+        with TemporaryDirectory() as tmp:
+            cfg=config(months=2,suburbs_pricing_mode='median_ratio',suburbs_maintenance_floor_enabled=True)
+            first=Simulation(cfg).run(output_dir=Path(tmp)/'first')
+            second=Simulation(load_saved_config(first)).run(output_dir=Path(tmp)/'second')
+            for name in ('monthly.csv','events.jsonl','initial_state.json','final_state.json'):
+                self.assertEqual((first/name).read_bytes(),(second/name).read_bytes(),name)
+            self.assertTrue((first/'plots/suburbs.pdf').is_file())
+            with (first/'monthly.csv').open() as f: rows=list(csv.DictReader(f))
+            for row in rows:
+                proposed=float(row['suburbs_city_median_rent_reference'])*float(row['suburbs_target_rent_ratio'])
+                self.assertAlmostEqual(float(row['suburbs_rent']),max(proposed,float(row['suburbs_maintenance_cost'])))

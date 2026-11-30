@@ -1,0 +1,23 @@
+{
+  "output_dir": "data/city_1000_units_900_households_grid9",
+  "apartments": 1000,
+  "neighborhoods": 9,
+  "central_desirability": 7.0,
+  "peripheral_desirability": 5.0,
+  "tenants": 900,
+  "occupancy": null,
+  "stabilized_share": 0.7,
+  "months": 360,
+  "entries_per_month": 0,
+  "seed": 456,
+  "min_reference_rent": 1000.0,
+  "max_reference_rent": 2200.0,
+  "min_income": 4000.0,
+  "max_income": 7500.0,
+  "landlord_cash": 150000.0,
+  "min_quality": 0.5,
+  "max_quality": 5.0,
+  "operating_cost": 350.0,
+  "initial_tenants": 900,
+  "initialization": "All apartments vacant; initial tenants search in month 0"
+}

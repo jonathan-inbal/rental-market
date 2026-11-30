@@ -1,0 +1,740 @@
+"""Standard saved-run figures, including rents, activity and neighborhood maps."""
+from pathlib import Path
+import json
+import math
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+from .report_window import burn_in_for_run, reported_months
+from .demographics import AGE_BANDS, GROUPS, age_band
+
+COLORS = {"free_market": "#277DA8", "stabilized": "#D18028", "buyout_reset": "#7759A5", "vacancy_reset": "#936100",
+          "stabilized_full": "#00776C"}
+NAMES = {"free_market": "Free market", "stabilized": "Rent stabilized", "buyout_reset": "Stabilized with buyouts", "vacancy_reset": "Vacancy resets without buyouts",
+         "stabilized_full": "100% stabilized, no buyouts"}
+UNIT_TYPE_COLORS = {
+    ("buyout_reset", "stabilized"): COLORS["buyout_reset"],
+    ("buyout_reset", "unregulated"): "#009E73",
+    ("stabilized", "stabilized"): COLORS["stabilized"],
+    ("stabilized_full", "stabilized"): COLORS["stabilized_full"],
+    ("stabilized", "unregulated"): "#CC79A7",
+    ("vacancy_reset", "stabilized"): COLORS["vacancy_reset"],
+    ("vacancy_reset", "unregulated"): "#34552A",
+    ("free_market", "unregulated"): COLORS["free_market"],
+}
+QUALITY_COLUMNS = {"All apartments": "average_quality", "Stabilized": "average_quality_stabilized",
+                   "Unregulated": "average_quality_unregulated"}
+COMPOSITION_COLORS = {"A": "#277DA8", "B": "#D18028", "C": "#009E73",
+                      "D": "#7759A5", "Unspecified": "#9CA3AF"}
+AGE_COLORS = dict(zip(AGE_BANDS, ("#386CB0", "#F0027F", "#1B9E77", "#B75908", "#7570B3",
+                                  "#A66D0A", "#9E3816", "#194E60", "#6A7731")),
+                  Unspecified=COMPOSITION_COLORS["Unspecified"])
+
+
+def find_runs(paths):
+    found = set()
+    for value in paths:
+        path = Path(value)
+        if path.is_file() and path.name == "monthly.csv":
+            found.add(path.parent.resolve())
+        elif (path / "monthly.csv").is_file():
+            found.add(path.resolve())
+        elif path.is_dir():
+            found.update(p.parent.resolve() for p in path.rglob("monthly.csv"))
+        else:
+            raise FileNotFoundError(f"No run directory or monthly.csv at {path}")
+    if not found:
+        raise ValueError("No saved runs found")
+    return sorted(found)
+
+
+def axes_for(title, subtitle, titles=None, ylabels=None, footer=None):
+    titles = titles or ["Market rent: average rent on new leases", "Average occupied rent by regulation status",
+                        "Overall average occupied rent"]
+    fig, axes = plt.subplots(len(titles), 1, figsize=(11, 10 if len(titles) == 3 else 7), sharex=True)
+    fig.subplots_adjust(top=.85, bottom=.10, left=.10, right=.96, hspace=.44)
+    fig.text(.10, .95, title, fontsize=20, weight="bold", color="#243449")
+    fig.text(.10, .91, subtitle, fontsize=10, color="#536174")
+    ylabels = ylabels or ["Rent / month"] * len(titles)
+    for ax, title, ylabel in zip(axes, titles, ylabels):
+        ax.set_title(title, loc="left", fontsize=12, pad=10)
+        ax.set_ylabel(ylabel)
+        ax.grid(alpha=.22)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.tick_params(labelsize=9)
+    axes[-1].set_xlabel("Simulation month")
+    fig.text(.10, .025, footer or "Synthetic model output. Missing observations remain blank; new leases exclude renewals.", fontsize=9, color="#536174")
+    return fig, axes
+
+
+def line(ax, months, series, label, color, style="-"):
+    if series.notna().any():
+        ax.plot(months, series, label=label, color=color, linestyle=style, lw=1.8,
+                marker="o", markersize=3)
+
+
+def source_footer(fig, root):
+    root = Path(root)
+    metadata = next((p for p in (root/"manifest.json", root/"experiment.json") if p.is_file()), None)
+    if metadata is not None:
+        version = json.loads(metadata.read_text()).get("package_version", "unknown")
+        fig.text(.10, .008, f"Source: {root.name} | Model v{version}", fontsize=7, color="#536174")
+
+
+def finish(fig, axes, output, external_legend=False):
+    for ax in axes:
+        if ax.lines:
+            if external_legend:
+                ax.legend(fontsize=8, frameon=False, loc="center left", bbox_to_anchor=(1.01, .5))
+            else:
+                ax.legend(fontsize=8, frameon=False, loc="best")
+        else:
+            ax.text(.5, .5, "No observations in this period", ha="center", va="center", transform=ax.transAxes)
+    return save_figure(fig, output)
+
+
+def save_figure(fig, output, source=None):
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    source_footer(fig, output.parent.parent if source is None else source)
+    fig.savefig(output.with_suffix(".png"), dpi=180)
+    fig.savefig(output.with_suffix(".pdf"))
+    plt.close(fig)
+    return output.with_suffix(".png")
+
+
+def plot_run(run_dir):
+    run_dir = Path(run_dir)
+    frame = reported_months(run_dir)
+    if frame.empty:
+        fig, axes = axes_for("Rental market over time", f"No completed months after the {burn_in_for_run(run_dir)}-month settling period")
+        return finish(fig, axes, run_dir / "plots" / "rents")
+    scenario = frame.scenario.iloc[0]
+    fig, axes = axes_for("Rental market over time", NAMES.get(scenario, scenario))
+    line(axes[0], frame.month, frame.market_rent, "New leases (all regulation statuses)", "#277DA8")
+    if "suburbs_rent" in frame:
+        line(axes[0], frame.month, frame.suburbs_rent, "Suburbs benchmark", "#468B68", "--")
+    line(axes[1], frame.month, frame.avg_rent_stabilized, "Stabilized", "#D18028")
+    line(axes[1], frame.month, frame.avg_rent_unregulated, "Unregulated", "#277DA8", "--")
+    line(axes[2], frame.month, frame.avg_rent_overall, "All occupied apartments", "#243449")
+    output = finish(fig, axes, run_dir / "plots" / "rents")
+    if {"resident_count", "immigration_candidates", "immigrant_entries"}.issubset(frame.columns):
+        plot_population(frame, run_dir)
+    plot_neighborhoods(run_dir)
+    plot_neighborhood_composition(run_dir)
+    plot_neighborhood_composition(run_dir, dimension="age")
+    plot_commute_map(run_dir)
+    plot_resident_income(frame, run_dir)
+    plot_quality_history(frame, run_dir)
+    if "suburbs_pricing_mode" in frame and frame.suburbs_pricing_mode.eq("median_ratio").any():
+        plot_suburbs(frame,run_dir)
+    if {"renovating_count", "average_quality", "renovation_costs"}.issubset(frame.columns):
+        plot_renovations(frame, run_dir)
+        plot_renovations_by_type(frame, run_dir)
+    if "mean_unit_maintenance" in frame:
+        plot_market_activity(frame,run_dir)
+    return output
+
+
+def plot_market_activity(frame, run_dir):
+    fig,axes=axes_for("Market activity, affordability and supply", "Separate transaction counts from prices and maintenance",
+        titles=["New lease transactions (renewals excluded)","Monthly income, rent and maintenance","Units available to the rental market"],
+        ylabels=["New leases / month","Currency / month","Units"],
+        footer="A month without new leases has no transaction price. Vacancy and withdrawal follow the run’s configured listing rule.")
+    line(axes[0],frame.month,frame.new_lease_count,"New leases","#277DA8")
+    for col,label,color in [("mean_base_income","Mean resident base income","#468B68"),
+                            ("avg_rent_overall","Mean occupied rent","#277DA8"),
+                            ("mean_unit_maintenance","Mean unit maintenance","#D18028")]:
+        line(axes[1],frame.month,frame[col],label,color)
+    for col,label,color in [("occupied_count","Occupied","#277DA8"),("market_vacancy_count","Available vacant stock","#468B68"),
+                            ("withdrawn_count","Withdrawn","#D18028"),("renovating_count","Renovating","#7759A5")]:
+        line(axes[2],frame.month,frame[col],label,color)
+    return finish(fig,axes,Path(run_dir)/"plots"/"market_activity")
+
+
+def plot_population(frame, run_dir):
+    fig, axes = axes_for("Population, migration and maintenance", "Household counts and realized monthly flows",
+                        titles=["City residents and archived departures", "Monthly arrivals and departures",
+                                "Rental receipts and maintenance costs"],
+                        ylabels=["Households", "Households / month", "Currency / month"],
+                        footer="Synthetic output. The suburbs source is unbounded; archived departures are frozen records.")
+    departure_column = "migrated_out_count" if "migrated_out_count" in frame else "outside_count"
+    departure_label = "Moved to suburbs (cumulative)" if departure_column == "migrated_out_count" else "Outside (historical model)"
+    stocks = frame
+    if "suburbs_exits" in frame:
+        stocks = frame.copy()
+        stocks[departure_column] = frame.suburbs_exits.cumsum()
+        if "priced_out_exits" in frame:
+            stocks["priced_out_count"] = frame.priced_out_exits.cumsum()
+    for column, label, color in [("resident_count", "City residents", "#277DA8"),
+                                 (departure_column, departure_label, "#D18028")]:
+        line(axes[0], stocks.month, stocks[column], label, color)
+    if "priced_out_count" in frame:
+        line(axes[0], stocks.month, stocks.priced_out_count, "Priced out (cumulative)", "#BC4A3C")
+    suburbs_exits = "suburbs_exits" if "suburbs_exits" in frame else "exits"
+    for column, label, color in [("immigration_candidates", "Potential immigrants", "#7759A5"),
+                                 ("immigrant_entries", "Immigrants entering city", "#277DA8"),
+                                 (suburbs_exits, "Moves to suburbs", "#D18028")]:
+        line(axes[1], frame.month, frame[column], label, color)
+    if "priced_out_exits" in frame:
+        line(axes[1], frame.month, frame.priced_out_exits, "Priced out", "#BC4A3C")
+    line(axes[2], frame.month, frame.gross_rental_income, "Rental receipts", "#277DA8")
+    line(axes[2], frame.month, frame.operating_costs, "Maintenance paid", "#D18028")
+    return finish(fig, axes, Path(run_dir) / "plots" / "population")
+
+
+def plot_renovations(frame, run_dir):
+    fig, axes = axes_for("Housing quality and renovation", "Quality, unit states and cash-funded investment",
+                        titles=["Average apartment quality", "Apartment states", "Renovation spending"],
+                        ylabels=["Quality points", "Units", "Currency / month"],
+                        footer="Renovations are paid upfront; units return after construction and qualify again after the cooldown.")
+    stocks = frame
+    line(axes[0], stocks.month, stocks.average_quality, "Mean quality", "#277DA8")
+    for column, label, color in [("active_apartment_count","On market","#277DA8"),
+                                  ("withdrawn_count","Withdrawn","#D18028"),
+                                  ("renovating_count","Being renovated","#7759A5")]:
+        line(axes[1],stocks.month,stocks[column],label,color)
+    if "unactivated_reserve_count" in stocks and stocks.unactivated_reserve_count.max() > 0:
+        line(axes[1], stocks.month, stocks.unactivated_reserve_count, "Never activated", "#73757A", "--")
+    line(axes[2],frame.month,frame.renovation_costs,"Upfront construction costs","#7759A5")
+    return finish(fig,axes,Path(run_dir)/"plots"/"renovations")
+
+
+def plot_suburbs(frame,run_dir):
+    config_path = Path(run_dir) / "config_resolved.json"
+    economy = json.loads(config_path.read_text())["economy"] if config_path.is_file() else {}
+    fig,axes=axes_for("Suburbs pricing and city occupancy", "Nonlinear ratio to the city rent reference",
+        titles=["City reference and suburban rent","Suburbs/city rent ratio","City occupancy used for pricing"],
+        ylabels=["Monthly rent","Rent ratio","Occupancy (%)"],
+        footer="The monthly quote uses occupancy and the city rent reference measured before tenants search.")
+    for col,label,color in [("suburbs_city_median_rent_reference","City rent reference","#277DA8"),
+                            ("suburbs_rent","Suburbs quote","#7759A5")]:
+        line(axes[0],frame.month,frame[col],label,color)
+    line(axes[1],frame.month,frame.suburbs_target_rent_ratio,"Curve ratio","#277DA8")
+    if frame.suburbs_maintenance_cost.notna().any():
+        line(axes[0],frame.month,frame.suburbs_maintenance_cost,"Maintenance floor","#D18028")
+        line(axes[1],frame.month,frame.suburbs_actual_rent_ratio,"Actual ratio after floor","#D18028","--")
+    base = economy.get("suburbs_occupancy_base", "on_market")
+    label = "Share of rental stock occupied" if base == "all_units" else "On-market occupancy"
+    line(axes[2],frame.month,100*frame.suburbs_pricing_occupancy,label,"#277DA8")
+    for anchor, default_occupancy, default_ratio, style in (("low", .70, 1, ":"), ("high", .95, .7, "--")):
+        occupancy = 100 * economy.get(f"suburbs_ratio_occupancy_{anchor}", default_occupancy)
+        ratio = economy.get(f"suburbs_ratio_at_{anchor}", default_ratio)
+        axes[2].axhline(occupancy,color="gray",ls=style,label=f"{occupancy:g}% anchor ({ratio:g}×)")
+    return finish(fig,axes,Path(run_dir)/"plots"/"suburbs")
+
+
+def plot_comparison(run_dirs, output_dir):
+    columns = ["market_rent", "avg_rent_stabilized", "avg_rent_unregulated", "avg_rent_overall"]
+    run_dirs = list(run_dirs)
+    frames = [reported_months(p) for p in run_dirs]
+    data = pd.concat(frames, ignore_index=True)
+    # Equal weight per run. Missing-market months are excluded, not treated as zeros.
+    means = data.groupby(["scenario", "month"])[columns].mean().reset_index()
+    counts = data.groupby(["scenario", "month"])[columns].count().add_suffix("_runs_observed").reset_index()
+    summary = means.merge(counts, on=["scenario", "month"])
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summary.to_csv(output_dir / "rent_comparison.csv", index=False)
+    fig, axes = axes_for("Rent-policy comparison", "Equal-weight means across supplied runs; panels use independent y-axis scales")
+    fig.set_size_inches(13, 10)
+    fig.subplots_adjust(right=.69)
+    for scenario, df in means.groupby("scenario", sort=False):
+        label = NAMES.get(scenario, scenario)
+        color = COLORS.get(scenario, "gray")
+        line(axes[0], df.month, df.market_rent, label, color)
+        line(axes[1], df.month, df.avg_rent_stabilized, label + ": stabilized", UNIT_TYPE_COLORS.get((scenario,"stabilized"),color))
+        line(axes[1], df.month, df.avg_rent_unregulated, label + ": unregulated", UNIT_TYPE_COLORS.get((scenario,"unregulated"),color), "--")
+        line(axes[2], df.month, df.avg_rent_overall, label, color)
+    output = finish(fig, axes, output_dir / "rents_comparison", external_legend=True)
+    quality_frames = [quality_history(frame, Path(path)) for path, frame in zip(run_dirs, frames)]
+    plot_quality_comparison(quality_frames, output_dir)
+    if not {"resident_count", "new_lease_count", "withdrawn_count"}.issubset(data.columns):
+        return output
+    activity = data.groupby(["scenario", "month"])[["resident_count", "new_lease_count", "withdrawn_count"]].mean().reset_index()
+    activity.to_csv(output_dir / "activity_comparison.csv", index=False)
+    fig,axes=axes_for("Population and market activity by policy", "Equal-weight means across supplied runs",
+        titles=["City residents", "New lease transactions (renewals excluded)", "Withdrawn units"],
+        ylabels=["Households", "New leases / month", "Units"])
+    for scenario, frame in activity.groupby("scenario", sort=False):
+        label=NAMES.get(scenario,scenario);color=COLORS.get(scenario,"gray")
+        for ax,col in zip(axes,("resident_count","new_lease_count","withdrawn_count")):
+            line(ax,frame.month,frame[col],label,color)
+    finish(fig,axes,output_dir/"activity_comparison")
+    displacement = ["renovation_displacements", "priced_out_exits", "suburbs_exits"]
+    if set(displacement).issubset(data.columns):
+        moves = data.groupby(["scenario", "month"])[displacement].mean().reset_index()
+        moves.to_csv(output_dir / "displacement_comparison.csv", index=False)
+        fig, axes = axes_for("Displacement and exits by policy", "Monthly counts averaged across seeds",
+                             titles=["Households displaced by renovations", "Households priced out", "Moves to suburbs"],
+                             ylabels=["Households", "Households", "Households"])
+        for scenario, series in moves.groupby("scenario"):
+            for ax, field in zip(axes, displacement):
+                line(ax, series.month, series[field], NAMES.get(scenario, scenario), COLORS.get(scenario, "gray"))
+        finish(fig, axes, output_dir / "displacement_comparison")
+    return output
+
+
+def plot_neighborhoods(run_dir):
+    """Map initial/final scores and resident incomes using the saved square cells."""
+    from matplotlib.colors import Normalize
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.patches import Rectangle
+    run_dir = Path(run_dir)
+    table = run_dir/'neighborhoods.csv'
+    if not table.is_file():
+        return None
+    history = pd.read_csv(table)
+    if not {"grid_x", "grid_y", "desirability", "mean_income"}.issubset(history):
+        return None
+    history = history.dropna(subset=["grid_x", "grid_y"])
+    history = history[history.month.gt(burn_in_for_run(run_dir))]
+    if history.empty:
+        return None
+    first_month, last_month = history.month.min(), history.month.max()
+    final = history.loc[history.month.eq(last_month)]
+    panels = [history.loc[history.month.eq(first_month)].to_dict('records'), final.to_dict('records')]
+    fig,axes=plt.subplots(2,2,figsize=(12,10),constrained_layout=True)
+    fig.suptitle('Neighborhood grid across the reporting period',fontsize=18,weight='bold')
+    for row,(column,title,cmap_name) in enumerate([('desirability','Desirability','YlGnBu'),
+                                                ('mean_income','Mean resident monthly income','YlOrRd')]):
+        values=[float(n[column]) for panel in panels for n in panel
+                if n.get(column) is not None and pd.notna(n[column])]
+        lo,hi=(min(values),max(values)) if values else (0,1)
+        norm=Normalize(lo,hi if hi>lo else lo+1)
+        cmap=plt.get_cmap(cmap_name)
+        for col,panel in enumerate(panels):
+            ax=axes[row,col]
+            for n in panel:
+                value=n.get(column)
+                valid=value is not None and pd.notna(value)
+                x,y=int(n['grid_x']),int(n['grid_y'])
+                ax.add_patch(Rectangle((x,y),1,1,facecolor=cmap(norm(value)) if valid else '#eeeeee',
+                                       edgecolor='white',linewidth=2))
+                label=f'{value:,.0f}' if column=='mean_income' and valid else f'{value:.2f}' if valid else 'empty'
+                text=f"{n['neighborhood_id']}\n{label}"
+                if column=='desirability' and n.get('base_desirability') is not None:
+                    text+=f"\n(base {n['base_desirability']:g})"
+                ax.text(x+.5,y+.5,text,ha='center',va='center',fontsize=10,
+                        color='white' if valid and norm(value)>.6 else '#18212c')
+            width=int(final.grid_x.max())+1; height=int(final.grid_y.max())+1
+            ax.set_xlim(0,width);ax.set_ylim(height,0);ax.set_aspect('equal')
+            ax.set_xticks([x+.5 for x in range(width)],[str(x) for x in range(width)])
+            ax.set_yticks([y+.5 for y in range(height)],[str(y) for y in range(height)])
+            ax.set_title(f'Month {(first_month, last_month)[col]} — {title}')
+        fig.colorbar(ScalarMappable(norm=norm,cmap=cmap),ax=axes[row,:],shrink=.8)
+    return save_figure(fig, run_dir/'plots'/'neighborhoods')
+
+
+def snapshot_age_band(tenant, month):
+    age = tenant.get("head_age")
+    return age_band(age + (month - tenant.get("age_reference_month", 0))/12) if age is not None else None
+
+
+def neighborhood_composition(state, dimension="group"):
+    """Count actual occupied households, using leases rather than cached shares.
+
+    Initial candidates, prospective entrants and archived departures are not
+    residents. Missing legacy group labels stay visible as unspecified.
+    """
+    groups = (*(GROUPS if dimension == "group" else AGE_BANDS), "Unspecified")
+    records = {nid: dict(neighborhood_id=nid, grid_x=n.get("grid_x"), grid_y=n.get("grid_y"),
+                        resident_count=0, **{f"{dimension}_{g}_count": 0 for g in groups})
+               for nid, n in state["neighborhoods"].items()}
+    for aid, lease in state["leases"].items():
+        tenant = state["tenants"][lease["tenant_id"]]
+        group = (tenant.get("demographic_group") if dimension == "group"
+                 else snapshot_age_band(tenant, state.get("month", 0)))
+        if group not in groups:
+            group = "Unspecified"
+        row = records[state["apartments"][aid]["neighborhood_id"]]
+        row["resident_count"] += 1
+        row[f"{dimension}_{group}_count"] += 1
+    for row in records.values():
+        total = row["resident_count"]
+        row.update({f"{dimension}_{g}_share": row[f"{dimension}_{g}_count"]/total if total else None for g in groups})
+    return list(records.values())
+
+
+def grid_positions(geography):
+    """Use saved coordinates, adding display cells only where none are supplied."""
+    positions = {nid: (int(x), int(y)) for nid, (x, y) in geography.items() if pd.notna(x) and pd.notna(y)}
+    assigned_layout = len(positions) != len(geography)
+    width = max(1, math.ceil(math.sqrt(len(geography))))
+    used = set(positions.values())
+    index = 0
+    for nid in geography:
+        if nid not in positions:
+            while (index % width, index // width) in used:
+                index += 1
+            positions[nid] = (index % width, index // width)
+            used.add(positions[nid])
+    return positions, assigned_layout
+
+
+def frame_grid(ax, positions):
+    ax.set_xlim(min(x for x, y in positions.values()), max(x for x, y in positions.values())+1)
+    ax.set_ylim(max(y for x, y in positions.values())+1, min(y for x, y in positions.values()))
+    ax.set_aspect("equal")
+    ax.set_frame_on(True)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+
+def plot_neighborhood_composition(run_dir, output_dir=None, *, dimension="group"):
+    """Render starting/final composition pies in the same neighborhood squares.
+
+    An optional destination allows read-only use of archived simulation data.
+    Every chart has a companion CSV containing its exact counts and shares.
+    """
+    from matplotlib.patches import Circle, Patch, Rectangle
+
+    run_dir = Path(run_dir)
+    if burn_in_for_run(run_dir) == 0:
+        paths = [run_dir / "initial_state.json", run_dir / "final_state.json"]
+        if not all(p.is_file() for p in paths):
+            return None
+        states = [json.loads(p.read_text()) for p in paths]
+        months = [state.get("month", 0) for state in states]
+        panels = [neighborhood_composition(state, dimension) for state in states]
+    else:
+        history = run_dir / "neighborhoods.csv"
+        if not history.exists():
+            return None
+        neighborhoods = pd.read_csv(history)
+        eligible = neighborhoods.loc[neighborhoods.month.gt(burn_in_for_run(run_dir))]
+        if eligible.empty:
+            return None
+        months = (eligible.month.min(), eligible.month.max())
+        tenants_path, units_path = run_dir/"tenants.csv", run_dir/"apartments.csv"
+        if not tenants_path.is_file() or not units_path.is_file():
+            return None
+        category = "demographic_group" if dimension == "group" else "age_band"
+        def snapshots(path, columns):
+            chunks = pd.read_csv(path, usecols=lambda col: col in columns, chunksize=100000, dtype={"apartment_id": str})
+            return pd.concat([chunk.loc[chunk.month.isin(months)] for chunk in chunks], ignore_index=True)
+        residents = snapshots(tenants_path, ["month", "apartment_id", "status", category])
+        if category not in residents:
+            residents[category] = "Unspecified"
+        units = snapshots(units_path, ["month", "apartment_id", "neighborhood_id"])
+        residents = residents.loc[residents.status.eq("resident")].merge(units, on=["month", "apartment_id"], validate="one_to_one")
+        categories = GROUPS if dimension == "group" else AGE_BANDS
+        residents[category] = residents[category].where(residents[category].isin(categories), "Unspecified")
+        counts = residents.groupby(["month", "neighborhood_id", category]).size()
+        panels = []
+        for month in months:
+            panel = []
+            for n in eligible.loc[eligible.month.eq(month)].itertuples():
+                row = dict(neighborhood_id=n.neighborhood_id, grid_x=getattr(n, "grid_x", None), grid_y=getattr(n, "grid_y", None))
+                tally = {g: int(counts.get((month, n.neighborhood_id, g), 0)) for g in (*categories, "Unspecified")}
+                total = sum(tally.values())
+                row["resident_count"] = total
+                for g, count in tally.items():
+                    row[f"{dimension}_{g}_count"] = count
+                    row[f"{dimension}_{g}_share"] = count / total if total else None
+                panel.append(row)
+            panels.append(panel)
+    if not any(panels):
+        return None
+    geography = {}
+    for panel in panels:
+        for row in panel:
+            geography.setdefault(row["neighborhood_id"], (row["grid_x"], row["grid_y"]))
+    positions, assigned_layout = grid_positions(geography)
+
+    groups = list(GROUPS if dimension == "group" else AGE_BANDS)
+    colors = COMPOSITION_COLORS if dimension == "group" else AGE_COLORS
+    if any(row[f"{dimension}_Unspecified_count"] for panel in panels for row in panel):
+        groups.append("Unspecified")
+    fig, axes = plt.subplots(1, 2, figsize=(14, 8))
+    fig.subplots_adjust(left=.05, right=.97, bottom=.19, top=.80, wspace=.15)
+    title = "Neighborhood ethnic composition" if dimension == "group" else "Neighborhood age composition"
+    fig.suptitle(title, y=.97, fontsize=20, weight="bold", color="#243449")
+    scenario = None
+    config_path = run_dir/"config_resolved.json"
+    if config_path.is_file():
+        scenario = json.loads(config_path.read_text())["run"]["scenario"]
+    fig.text(.5, .92, NAMES.get(scenario, scenario) or "Resident households by demographic group",
+             ha="center", fontsize=12, color="#536174")
+    records = []
+    for ax, phase, month, panel in zip(axes, ("Starting", "Final"), months, panels):
+        total = sum(row["resident_count"] for row in panel)
+        ax.set_title(f"{phase} · month {month}\n{total:,} resident households", fontsize=13, pad=14)
+        for row in panel:
+            x, y = positions[row["neighborhood_id"]]
+            records.append({"phase": phase.lower(), "month": month, **row, "grid_x": x, "grid_y": y})
+            ax.add_patch(Rectangle((x, y), 1, 1, facecolor="#F6F8FA", edgecolor="#CBD2DB", lw=1))
+            ax.text(x+.5, y+.10, row["neighborhood_id"], ha="center", va="center", fontsize=11, weight="bold")
+            center = (x+.5, y+.50)
+            if row["resident_count"]:
+                present = [g for g in groups if row[f"{dimension}_{g}_count"]]
+                ax.pie([row[f"{dimension}_{g}_count"] for g in present], center=center, radius=.29,
+                       colors=[colors[g] for g in present], startangle=90,
+                       counterclock=False, normalize=True,
+                       autopct=lambda percent: f"{percent:.0f}%" if percent >= 10 else "",
+                       pctdistance=.62, textprops=dict(color="white", fontsize=8, weight="bold"),
+                       wedgeprops=dict(edgecolor="white", linewidth=.7))
+            else:
+                ax.add_patch(Circle(center, .29, facecolor="white", edgecolor="#9CA3AF", linestyle="--"))
+                ax.text(*center, "Empty", ha="center", va="center", fontsize=9, color="#6B7280")
+            ax.text(x+.5, y+.88, f"n = {row['resident_count']:,}", ha="center", va="center", fontsize=9)
+        frame_grid(ax, positions)
+    handles = [Patch(facecolor=colors[g], label=f"Group {g}" if g in GROUPS else g) for g in groups]
+    fig.legend(handles=handles, loc="lower center", bbox_to_anchor=(.5, .105), ncol=min(len(groups), 6), frameon=False, fontsize=11)
+    note = "Fixed pie size; n = resident households. Vacant units and archived departures are excluded."
+    if dimension == "age":
+        note = "Household-head age at each snapshot. Fixed pie size; n = resident households."
+    if assigned_layout:
+        note += " Missing coordinates use an assigned display grid."
+    fig.text(.5, .06, note, ha="center", fontsize=9, color="#536174")
+    destination = Path(output_dir) if output_dir is not None else run_dir/"plots"
+    destination.mkdir(parents=True, exist_ok=True)
+    output = destination/("neighborhood_composition" if dimension == "group" else "neighborhood_age_composition")
+    pd.DataFrame(records).to_csv(output.with_suffix(".csv"), index=False)
+    return save_figure(fig, output, source=run_dir)
+
+
+def plot_commute_map(run_dir):
+    """One map per home neighborhood, showing times to every workplace."""
+    from matplotlib.colors import Normalize
+    from matplotlib.cm import ScalarMappable
+    from matplotlib.patches import Rectangle
+
+    run_dir = Path(run_dir)
+    path = run_dir / "commute_times.csv"
+    initial_path = run_dir / "initial_state.json"
+    if not path.is_file() or not initial_path.is_file():
+        return None
+    times = pd.read_csv(path)
+    if times.empty:
+        return None
+    state = json.loads(initial_path.read_text())
+    positions, assigned_layout = grid_positions(
+        {key: (value.get("grid_x"), value.get("grid_y")) for key, value in state["neighborhoods"].items()})
+    if not positions:
+        return None
+    minutes = times.set_index(["home_neighborhood_id", "work_neighborhood_id"])["minutes"].to_dict()
+    origins = sorted(positions, key=lambda key: (positions[key][1], positions[key][0], key))
+    cols = min(3, len(origins))
+    rows = math.ceil(len(origins) / cols)
+    fig, axes = plt.subplots(rows, cols, figsize=(4.7*cols, 3.8*rows+1.1), squeeze=False)
+    fig.subplots_adjust(left=.05, right=.90, top=.89, bottom=.08, wspace=.19, hspace=.34)
+    fig.suptitle("Commute times between neighborhoods", y=.975, fontsize=20, weight="bold", color="#243449")
+    fig.text(.475, .929, "Each grid shows travel from one home neighborhood to every work neighborhood",
+             ha="center", fontsize=11, color="#536174")
+    city_minutes = [time for (home, work), time in minutes.items() if home in positions and work in positions]
+    ceiling = max(city_minutes, default=1)
+    norm = Normalize(0, max(1, ceiling))
+    cmap = plt.get_cmap("YlGnBu")
+    for index, ax in enumerate(axes.flat):
+        if index >= len(origins):
+            ax.axis("off")
+            continue
+        home = origins[index]
+        ax.set_title(f"Home: {home}", fontsize=12, weight="bold", pad=8)
+        for work, (x, y) in positions.items():
+            time = minutes.get((home, work))
+            face = cmap(norm(time)) if time is not None else "#F1F3F5"
+            ax.add_patch(Rectangle((x, y), 1, 1, facecolor=face,
+                                   edgecolor="#222F3E" if home == work else "white",
+                                   lw=2.0 if home == work else 1))
+            label = f"{time:.1f}".rstrip("0").rstrip(".") if time is not None else "—"
+            color = "white" if time is not None and norm(time) > .66 else "#232F3E"
+            ax.text(x+.5, y+.5, f"{work}\n{label}", ha="center", va="center", fontsize=9, color=color)
+        frame_grid(ax, positions)
+    bar = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), cax=fig.add_axes([.925, .22, .017, .55]))
+    bar.set_label("Minutes")
+    suburban = ", ".join(f"{work} {minutes[('suburbs', work)]:g}" for work in origins if ("suburbs", work) in minutes)
+    note = "Outlined cell: home and work in the same neighborhood."
+    if suburban:
+        note += f"  Suburbs → work (minutes): {suburban}."
+    if assigned_layout:
+        note += " Missing coordinates use a display grid."
+    fig.text(.05, .03, note, fontsize=8, color="#536174", wrap=True)
+    return save_figure(fig, run_dir/"plots"/"commute_map")
+
+
+def is_regulated(scenario, unit):
+    return scenario != "free_market" and unit.get("stabilized", False)
+
+
+def quality_history(frame, run_dir):
+    """Read monthly qualities and recover missing archived stats from unit histories."""
+    if frame.empty:
+        return None
+    columns = list(QUALITY_COLUMNS.values())
+    scenario = frame.scenario.iloc[0]
+    series = frame.reindex(columns=["month", *columns]).set_index("month")
+    has_quality_data = columns[0] in frame.columns
+    units_path = run_dir / "apartments.csv"
+    if not set(columns).issubset(frame.columns) and units_path.is_file():
+        available = set(pd.read_csv(units_path, nrows=0).columns)
+        if {"month", "quality"}.issubset(available):
+            has_quality_data = True
+            fields = [name for name in ("month", "quality", "regulated") if name in available]
+            units = pd.read_csv(units_path, usecols=fields)
+            by_month = units.groupby("month").quality
+            series = series.combine_first(by_month.mean().rename(columns[0]).to_frame())
+            if "regulated" in units:
+                for regulated, column in zip((True, False), columns[1:]):
+                    means = units[units.regulated.eq(regulated)].groupby("month").quality.mean()
+                    series = series.combine_first(means.rename(column).to_frame())
+
+    series = series.reindex(frame.month)
+    if has_quality_data:
+        return series.reindex(columns=columns).sort_index().rename_axis("month").reset_index().assign(scenario=scenario)
+    return None
+
+
+def plot_quality_history(frame, run_dir):
+    series = quality_history(frame, run_dir)
+    if series is None:
+        return None
+    scenario = series.scenario.iloc[0]
+    fig, axes = axes_for("Average apartment quality", NAMES.get(scenario, scenario),
+                         titles=["All apartments", "Quality by regulation status"],
+                         ylabels=["Quality points", "Quality points"],
+                         footer="Averages include vacant, withdrawn and renovating units.")
+    axes[1].sharey(axes[0])
+    line(axes[0], series.month, series.average_quality, "All apartments", "#243449")
+    for label, column in list(QUALITY_COLUMNS.items())[1:]:
+        unit_type = label.lower()
+        line(axes[1], series.month, series[column], label, UNIT_TYPE_COLORS.get((scenario, unit_type), "gray"),
+             "--" if unit_type == "unregulated" else "-")
+    output = run_dir / "plots" / "quality_by_unit_type"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    series.to_csv(output.with_suffix(".csv"), index=False)
+    return finish(fig, axes, output)
+
+
+def plot_quality_comparison(frames, output_dir):
+    observed = [frame for frame in frames if frame is not None]
+    if not observed:
+        return None
+    columns = list(QUALITY_COLUMNS.values())
+    grouped = pd.concat(observed, ignore_index=True).groupby(["scenario", "month"])[columns]
+    means = grouped.mean().reset_index()
+    means.merge(grouped.count().add_suffix("_runs_observed").reset_index(), on=["scenario", "month"]).to_csv(
+        output_dir / "quality_comparison.csv", index=False)
+    fig, axes = axes_for("Average apartment quality by policy", "Equal-weight averages across runs",
+                         titles=list(QUALITY_COLUMNS), ylabels=["Quality points"] * 3,
+                         footer="Averages include all unit states. Free-market runs have no stabilized units.")
+    fig.set_size_inches(13, 10)
+    fig.subplots_adjust(right=.75)
+    for ax in axes[1:]:
+        ax.sharey(axes[0])
+    for scenario, series in means.groupby("scenario"):
+        for ax, (label, column) in zip(axes, QUALITY_COLUMNS.items()):
+            color = UNIT_TYPE_COLORS.get((scenario, label.lower()), COLORS.get(scenario, "gray"))
+            line(ax, series.month, series[column], NAMES.get(scenario, scenario), color,
+                 "--" if label == "Unregulated" else "-")
+    return finish(fig, axes, output_dir / "quality_comparison", external_legend=True)
+
+
+def plot_renovations_by_type(frame, run_dir):
+    run_dir = Path(run_dir)
+    initial_path = run_dir / "initial_state.json"
+    starts_path = run_dir / "renovation_starts.csv"
+    events_path = run_dir / "events.jsonl"
+    if not initial_path.is_file() or not (starts_path.is_file() or events_path.is_file()):
+        return None
+    scenario = frame.scenario.iloc[0]
+    units = json.loads(initial_path.read_text())["apartments"]
+    types = {key: "stabilized" if is_regulated(scenario, unit) else "unregulated" for key, unit in units.items()}
+    if starts_path.is_file():
+        starts = pd.read_csv(starts_path, usecols=["month", "apartment_id", "cost"])
+    else:
+        with events_path.open() as handle:
+            records = [json.loads(line) for line in handle if '"renovation_started"' in line]
+        starts = pd.DataFrame.from_records(
+            (event for event in records if event["event"] == "renovation_started"),
+            columns=["month", "apartment_id", "cost"])
+    starts["unit_type"] = starts.apartment_id.map(types)
+    months = pd.Index(frame.month, name="month").unique()
+    fig, axes = axes_for("Renovations by unit type", NAMES.get(scenario, scenario),
+                         titles=["Projects started each month", "Cumulative starts per 100 units"],
+                         ylabels=["Projects", "Projects per 100 units"],
+                         footer="Unit type follows the policy in force. A unit can start more than one project over the run.")
+    tables = []
+    for unit_type in ("stabilized", "unregulated"):
+        stock = sum(value == unit_type for value in types.values())
+        if not stock:
+            continue
+        grouped = starts[starts.unit_type == unit_type].groupby("month")
+        counts = grouped.size().reindex(months, fill_value=0)
+        cumulative = counts.cumsum()
+        rates = 100*cumulative/stock
+        spending = grouped.cost.sum().reindex(months, fill_value=0)
+        tables.append(pd.DataFrame(dict(month=months, unit_type=unit_type, units=stock, starts=counts,
+                                        cumulative_starts=cumulative, starts_per_100_units=rates, spending=spending)))
+        label = f"{unit_type.capitalize()} ({stock:,} units)"
+        color = UNIT_TYPE_COLORS.get((scenario, unit_type), COMPOSITION_COLORS["A"])
+        for axis, series in zip(axes, (counts, rates)):
+            line(axis, months, series, label, color, "--" if unit_type == "unregulated" else "-")
+    output = run_dir/"plots"/"renovations_by_unit_type"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    columns = ["month", "unit_type", "units", "starts", "cumulative_starts", "starts_per_100_units", "spending"]
+    (pd.concat(tables) if tables else pd.DataFrame(columns=columns)).to_csv(output.with_suffix(".csv"), index=False)
+    return finish(fig, axes, output)
+
+
+def resident_income_history(run_dir, scenario):
+    """Recover resident incomes and effective regulation from new or archived logs."""
+    tenant_path = run_dir / "tenants.csv"
+    if not tenant_path.is_file():
+        return None
+    columns = set(pd.read_csv(tenant_path, nrows=0).columns)
+    mandatory = {"month", "status", "apartment_id", "income"}
+    if not mandatory.issubset(columns):
+        return None
+    selected = mandatory | {"base_income", "demographic_group", "regulated"}
+    tenants = pd.read_csv(tenant_path, usecols=selected & columns, dtype={"apartment_id": str})
+    tenants = tenants.loc[tenants.status.eq("resident") & tenants.apartment_id.notna()].copy()
+    if "base_income" not in tenants:
+        tenants["base_income"] = tenants.income
+    if "demographic_group" not in tenants:
+        tenants["demographic_group"] = None
+    if "regulated" not in tenants:
+        units_path = run_dir / "apartments.csv"
+        if units_path.is_file() and {"month", "apartment_id", "regulated"}.issubset(pd.read_csv(units_path, nrows=0).columns):
+            units = pd.read_csv(units_path, usecols=["month", "apartment_id", "regulated"], dtype={"apartment_id": str})
+            tenants = tenants.merge(units, how="left", on=["month", "apartment_id"], validate="many_to_one")
+        else:
+            tenants["regulated"] = None
+    return tenants.loc[tenants.month.gt(burn_in_for_run(run_dir))]
+
+
+def plot_resident_income(frame, run_dir):
+    run_dir = Path(run_dir)
+    scenario = frame.scenario.iloc[0]
+    tenants = resident_income_history(run_dir, scenario)
+    if tenants is None:
+        return None
+    fig, axes = axes_for("Resident household income", NAMES.get(scenario, scenario),
+                         titles=["Mean total income by demographic group", "Mean total income by current unit type"],
+                         ylabels=["Income / month", "Income / month"],
+                         footer="Total income includes active buyout payments. Only residents enter the averages.")
+    months = pd.Index(frame.month, name="month").unique()
+    groups = tenants.demographic_group.where(tenants.demographic_group.isin(GROUPS), "Unspecified")
+    unit_types = tenants.regulated.map({"True": "stabilized", "False": "unregulated", True: "stabilized", False: "unregulated"})
+    tables = []
+    for axis, dimension, series in zip(axes, ("group", "unit_type"), (groups, unit_types)):
+        for group, records in tenants.groupby(series, sort=True):
+            stats = records.groupby("month").agg(resident_count=("income", "size"),
+                                                  mean_total_income=("income", "mean"),
+                                                  mean_base_income=("base_income", "mean")).reindex(months)
+            stats["resident_count"] = stats.resident_count.fillna(0).astype(int)
+            stats.insert(0, "category", group)
+            stats.insert(0, "dimension", dimension)
+            tables.append(stats.reset_index())
+            label = f"Group {group}" if group in GROUPS else group.capitalize()
+            color = COMPOSITION_COLORS[group] if dimension == "group" else UNIT_TYPE_COLORS.get((scenario, group), "#243449")
+            line(axis, months, stats.mean_total_income, label, color, "--" if group == "unregulated" else "-")
+    output = run_dir/"plots"/"resident_income"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    columns = ["month", "dimension", "category", "resident_count", "mean_total_income", "mean_base_income"]
+    (pd.concat(tables) if tables else pd.DataFrame(columns=columns)).to_csv(output.with_suffix(".csv"), index=False)
+    return finish(fig, axes, output)

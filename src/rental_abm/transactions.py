@@ -1,0 +1,394 @@
+"""Validated, atomic economic state changes. No partial updates on rejected actions."""
+from dataclasses import asdict
+import math
+from .decisions.valuation import annuity_payment
+from .decisions.utility import income_budget
+from .entities import Lease, RentalRecord, BuyoutIncomeStream
+from .renovations import renovation_eligible_month
+
+
+class TransactionError(ValueError):
+    pass
+
+
+class Transactions:
+    def __init__(self, city, policy, emit, monthly_discount_rate, payout_months, *,
+                 withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24, renovation_tenancy="displace"):
+        self.renovation_tenancy = renovation_tenancy
+        self.city, self.policy, self.emit = city, policy, emit
+        self.monthly_discount_rate = monthly_discount_rate
+        self.payout_months = payout_months
+        self.vacancy_deadline_months = vacancy_deadline_months
+        self.vacancy_floor_months = vacancy_floor_months
+        self.withdrawal_rule=withdrawal_rule
+        self.consumption = consumption
+
+    def _check_move(self, tenant_id, destination_id, rent, transfer=0,
+                    own_reservation=False, income_month=None):
+        city = self.city
+        if tenant_id not in city.tenants:
+            raise TransactionError("tenant is not an active simulation agent")
+        t = city.tenants[tenant_id]
+        added_income = annuity_payment(transfer, self.payout_months, self.monthly_discount_rate)
+        income = t.income_at(city.month if income_month is None else income_month)+added_income
+        if not math.isfinite(rent) or rent < 0 or self.consumption(income, rent) <= 0:
+            raise TransactionError("destination rent must be nonnegative and leave a positive spending budget")
+        if destination_id:
+            if destination_id == t.apartment_id:
+                raise TransactionError("destination is current apartment")
+            a = city.apartments[destination_id]
+            if not a.on_market or destination_id in city.leases or a.available_from > city.month:
+                raise TransactionError("destination is unavailable")
+            if destination_id in city.reserved_ids() and not own_reservation:
+                raise TransactionError("destination is reserved")
+            if not 0 <= rent <= self.policy.maximum_legal_rent(a, city.month, new_lease=True) + 1e-8:
+                raise TransactionError("illegal destination rent")
+            ceiling = self.policy.maximum_legal_rent(a, city.month, new_lease=True)
+            floor = min(a.operating_cost, ceiling) if self.policy.regulated(a) else a.operating_cost
+            if not own_reservation and rent + 1e-8 < floor:
+                raise TransactionError("new rent is below maintenance cost without a binding legal cap")
+
+    def _apply_move(self, tenant_id, destination_id, rent, *, transfer=0,
+                    reason="move", immediate_source=False, initial_term=None, exit_status="migrated_out"):
+        city = self.city
+        t = city.tenants[tenant_id]
+        source = t.apartment_id
+        if transfer > 0:
+            t.buyout_income_streams.append(BuyoutIncomeStream(
+                annuity_payment(transfer, self.payout_months, self.monthly_discount_rate),
+                city.month, city.month + self.payout_months))
+        if source:
+            old = city.leases.pop(source)
+            city.apartments[source].available_from = city.month if immediate_source else city.month + 1
+            city.apartments[source].last_listing_month = None
+            city.apartments[source].asking_rent = 0.0
+            self.emit("lease_ended", tenant_id=t.id, apartment_id=source, rent=old.rent, reason=reason)
+        t.apartment_id = destination_id
+        t.status = "resident" if destination_id else exit_status
+        if destination_id is None:
+            t.departure_month = city.month
+        if destination_id:
+            a = city.apartments[destination_id]
+            wait = None if a.listing_start_month is None else city.month - a.listing_start_month
+            market_priced = (reason != "renovation_return" and math.isinf(
+                self.policy.maximum_legal_rent(a, city.month, new_lease=True)))
+            a.opening_expected_wait = None
+            a.floor_since_month = a.listing_start_month = a.last_listing_month = None
+            review = city.month + initial_term if initial_term is not None else self.policy.next_review_after_turnover(a, city.month)
+            # Honor a reserved quote if arrival coincides with the unit's review date.
+            while review <= city.month:
+                review += self.policy.review_interval
+            a.last_rent = rent
+            if a.reserve_value is not None and a.reserve_first_lease_month is None:
+                a.reserve_first_lease_month = city.month
+            a.next_review_month = review
+            city.leases[a.id] = Lease(t.id, a.id, rent, city.month, review)
+            record = RentalRecord(city.month, t.id, a.id, a.neighborhood_id, rent, a.quality,
+                                  self.policy.regulated(a), wait, market_priced)
+            if initial_term is None:
+                city.rental_history.append(record)
+                self.emit("lease_started", **asdict(record), reason=reason)
+            else:
+                self.emit("initial_lease_started", **asdict(record), initial_term_months=initial_term,
+                          next_review_month=review, reason=reason)
+        displaced_source = city.displaced_sources.pop(t.id, None)
+        self.emit("relocation", tenant_id=t.id, source_id=source or displaced_source, destination_id=destination_id,
+                  reason=reason, immigration_source_id=t.immigration_source_id,
+                  exit_status=exit_status if destination_id is None else None)
+
+    def withdraw_apartment(self, apartment_id, proposed_rent, reason, *, market_estimate=None, pricing_market_estimate=None):
+        city = self.city
+        a = city.apartments[apartment_id]
+        if self.policy.regulated(a):
+            raise TransactionError("stabilized apartments cannot be withdrawn")
+        if a.id in city.reserved_ids():
+            raise TransactionError("reserved quotes must be honored")
+        if not a.on_market:
+            raise TransactionError("apartment is not on market")
+        if not math.isfinite(proposed_rent) or proposed_rent < 0:
+            raise TransactionError("withdrawal requires a finite nonnegative market quote")
+        if a.id in city.leases and city.month < a.next_review_month:
+            raise TransactionError("an occupied apartment can be withdrawn only at lease expiry")
+        if self.withdrawal_rule == "vacancy_duration" and (
+                a.id in city.leases or a.listing_start_month is None or
+                city.month - max(1,a.listing_start_month) < self.vacancy_deadline_months):
+            raise TransactionError("withdrawal requires a complete uninterrupted vacancy spell")
+        if self.withdrawal_rule == "vacancy_clock" and (
+                a.id in city.leases or a.floor_since_month is None or
+                city.month - a.floor_since_month < self.vacancy_floor_months):
+            raise TransactionError("withdrawal requires a completed vacant floor spell")
+        if self.withdrawal_rule=="market_support" and market_estimate is None:
+            raise TransactionError("withdrawal requires a unit-specific market estimate")
+        lease=city.leases.get(a.id)
+        if market_estimate is not None:
+            if not math.isfinite(market_estimate) or market_estimate<0 or market_estimate+1e-8>=a.operating_cost:
+                raise TransactionError("withdrawal requires a below-cost unit-specific market estimate")
+            if proposed_rent+1e-8>=a.operating_cost:
+                raise TransactionError("withdrawal requires a below-cost proposed rent")
+            if lease is not None and lease.rent+1e-8>=a.operating_cost:
+                raise TransactionError("a cost-covering existing tenancy must receive a viable renewal offer")
+        for deal in list(city.pending):
+            if deal.source_id == a.id:
+                self.cancel_buyout(deal, "source apartment withdrawn")
+        for move in list(city.pending_moves):
+            if move.source_id == a.id:
+                self.cancel_move(move, "source apartment withdrawn")
+        previous_asking_rent=a.asking_rent
+        previous_contract_rent=lease.rent if lease else None
+        lease = city.leases.pop(a.id, None)
+        if lease:
+            tenant = city.tenants[lease.tenant_id]
+            tenant.apartment_id = None
+            tenant.status = "displaced"  # The registry requires a same-month search.
+            city.displaced_sources[tenant.id] = a.id
+            self.emit("lease_ended", tenant_id=tenant.id, apartment_id=a.id, rent=lease.rent,
+                      reason="landlord_nonrenewal")
+        a.opening_expected_wait = None
+        a.floor_since_month = a.listing_start_month = None
+        a.withdrawn_market_estimate = pricing_market_estimate
+        a.withdrawn = True
+        a.withdrawn_month = city.month
+        a.asking_rent = 0.0
+        self.emit("apartment_withdrawn", apartment_id=a.id, landlord_id=a.owner_id,
+                  occupied=lease is not None, tenant_id=lease.tenant_id if lease else None,
+                  proposed_rent=proposed_rent, operating_cost=a.operating_cost,
+                  market_estimate=market_estimate,
+                  pricing_market_estimate=pricing_market_estimate,
+                  market_minus_maintenance=market_estimate-a.operating_cost if market_estimate is not None else None,
+                  previous_asking_rent=previous_asking_rent,previous_contract_rent=previous_contract_rent,
+                  withdrawal_rule=self.withdrawal_rule,
+                  prospective_operating_profit=proposed_rent-a.operating_cost, reason=reason)
+
+    def start_renovation(self, apartment_id, gain, cost, duration, cooldown):
+        city = self.city
+        a = city.apartments[apartment_id]
+        owner = city.landlords[a.owner_id]
+        if a.reserve_value is not None and not a.on_market:
+            raise TransactionError("Reserve unit must enter the rental market before renovation")
+        if a.renovation_end_month is not None or a.id in city.reserved_ids():
+            raise TransactionError("renovating or reserved units cannot start renovation")
+        if a.id in city.leases and self.renovation_tenancy == "vacant_only":
+            raise TransactionError("occupied units are protected from renovation")
+        if a.id in city.leases and city.month < a.next_review_month:
+            raise TransactionError("renovation cannot end an unexpired tenancy")
+        eligible_from = renovation_eligible_month(a, cooldown)
+        if city.month < eligible_from:
+            raise TransactionError("renovation eligibility date has not been reached")
+        if not math.isfinite(cost) or cost < 0 or owner.cash < cost:
+            raise TransactionError("insufficient saved cash for renovation")
+        if not math.isfinite(gain) or gain <= 0 or not isinstance(duration, int) or duration < 1:
+            raise TransactionError("invalid renovation gain or duration")
+        if any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
+            raise TransactionError("pending commitments must be honored before renovation")
+        # All validation precedes cash or lease mutation.
+        cash_before = owner.cash
+        owner.cash -= cost
+        lease = city.leases.pop(a.id, None)
+        if lease:
+            tenant = city.tenants[lease.tenant_id]
+            tenant.apartment_id = None
+            tenant.status = "displaced"
+            city.displaced_sources[tenant.id] = a.id
+            self.emit("lease_ended", tenant_id=tenant.id, apartment_id=a.id,
+                      rent=lease.rent, reason="renovation_nonrenewal")
+        a.opening_expected_wait = None
+        a.floor_since_month = a.listing_start_month = None
+        a.withdrawn = False
+        a.last_renovation_month = city.month
+        a.renovation_end_month = city.month+duration
+        a.renovation_quality_gain = gain
+        a.available_from = a.renovation_end_month
+        a.asking_rent = 0.0
+        a.last_listing_month = None
+        self.emit("renovation_started", apartment_id=a.id, landlord_id=owner.id,
+                  eligible_from_month=eligible_from,
+                  cost=cost, cash_before=cash_before, cash_after=owner.cash,
+                  quality_gain=gain, current_quality=a.quality,
+                  completion_month=a.renovation_end_month, occupied=lease is not None,
+                  tenant_id=lease.tenant_id if lease else None)
+
+    def move(self, tenant_id, destination_id, rent, reason="voluntary"):
+        if tenant_id in self.city.committed_tenants():
+            raise TransactionError("tenant has a pending move")
+        self._check_move(tenant_id, destination_id, rent)
+        self._apply_move(tenant_id, destination_id, rent, reason=reason)
+
+    def demographic_exit(self, tenant_id):
+        for agreement in list(self.city.pending):
+            if agreement.tenant_id == tenant_id:
+                self.cancel_buyout(agreement, "demographic exit")
+        for move in list(self.city.pending_moves):
+            if move.tenant_id == tenant_id:
+                self.cancel_move(move, "demographic exit")
+        self._apply_move(tenant_id, None, None, reason="demographic_exit",
+                         exit_status="demographic_exit", immediate_source=True)
+
+    def price_out(self, tenant_id, reason):
+        """End a tenancy without placing the household in suburban housing."""
+        tenant = self.city.tenants[tenant_id]
+        if tenant.status not in ("resident", "displaced") or tenant_id in self.city.committed_tenants():
+            raise TransactionError("pricing out requires an uncommitted incumbent")
+        self._apply_move(tenant_id, None, None, reason=reason, exit_status="priced_out")
+
+    def renew(self, apartment_id, rent):
+        city = self.city
+        apartment = city.apartments[apartment_id]
+        lease = city.leases[apartment_id]
+        tenant = city.tenants[lease.tenant_id]
+        ceiling = self.policy.maximum_legal_rent(apartment, city.month, new_lease=False)
+        if not (lease.next_review_month <= city.month and 0 <= rent <= ceiling
+                and math.isfinite(rent) and self.consumption(tenant.income_at(city.month), rent) > 0):
+            raise TransactionError("renewal requires a due lease and a legal, affordable rent")
+        old_rent = lease.rent
+        lease.rent = apartment.last_rent = rent
+        lease.next_review_month = apartment.next_review_month = city.month + self.policy.review_interval
+        regulated = self.policy.regulated(apartment)
+        city.renewal_history.append(RentalRecord(city.month, tenant.id, apartment_id,
+                                                 apartment.neighborhood_id, rent, apartment.quality, regulated))
+        self.emit("rent_review", apartment_id=apartment_id, tenant_id=tenant.id,
+                  old_rent=old_rent, rent=rent, occupied=True, regulated=regulated,
+                  operating_cost=apartment.operating_cost, legal_ceiling=ceiling,
+                  cost_floor_exception=ceiling < apartment.operating_cost)
+
+    def start_initial_lease(self, tenant_id, destination_id, rent, term):
+        if self.city.month != 0 or self.city.tenants[tenant_id].apartment_id is not None:
+            raise TransactionError("initial matching requires an unhoused tenant in month zero")
+        if isinstance(term, bool) or not isinstance(term, int) or not 1 <= term <= 12:
+            raise TransactionError("initial lease term must be an integer from 1 through 12")
+        if destination_id is None or tenant_id in self.city.committed_tenants():
+            raise TransactionError("initial lease requires an available city apartment")
+        self._check_move(tenant_id, destination_id, rent)
+        self._apply_move(tenant_id, destination_id, rent, reason="initial_matching", initial_term=term)
+
+    def reassign_initial_lease(self, tenant_id, destination_id, rent, *, reason="initial_price_discovery"):
+        city=self.city
+        t=city.tenants[tenant_id]
+        if city.month!=0 or t.apartment_id is None or city.initialization_complete:
+            raise TransactionError("initial reassignment requires an unsettled month-zero lease")
+        source=t.apartment_id
+        previous=city.leases[source]
+        self._check_move(tenant_id,destination_id,rent)
+        self._apply_move(tenant_id,destination_id,rent,reason=reason,
+                         immediate_source=True,initial_term=previous.next_review_month)
+        city.post_listing(city.apartments[source], previous.rent)
+
+    def decline_initial_lease(self, tenant_id):
+        """Release a tentative month-zero home before selecting another resident."""
+        city=self.city
+        if city.month!=0 or city.initialization_complete:
+            raise TransactionError("only unsettled initial leases can be declined")
+        tenant=city.tenants[tenant_id]
+        source=tenant.apartment_id
+        if source is not None:
+            lease=city.leases.pop(source)
+            apartment=city.apartments[source]
+            city.post_listing(apartment, lease.rent)
+            apartment.available_from=0
+            self.emit("lease_ended",tenant_id=tenant_id,apartment_id=source,rent=lease.rent,reason="initial_city_choice_declined")
+        tenant.apartment_id=None
+        tenant.status="entry_rejected"
+        tenant.departure_month=0
+        self.emit("initial_candidate_declined",tenant_id=tenant_id,apartment_id=source,
+                  demographic_group=tenant.demographic_group,base_income=tenant.income)
+
+    def schedule_buyout(self, deal):
+        city = self.city
+        t = city.tenants[deal.tenant_id]
+        a = city.apartments[deal.source_id]
+        owner = city.landlords[a.owner_id]
+        if t.apartment_id != a.id or not self.policy.buyout_allowed(a):
+            raise TransactionError("source is not eligible")
+        if deal.execute_month != city.month + 1 or a.next_review_month != deal.execute_month:
+            raise TransactionError("buyout must execute at next month's review")
+        if t.id in city.committed_tenants():
+            raise TransactionError("tenant already committed")
+        if not (0 <= deal.ask <= deal.payment <= deal.bid and deal.bid > deal.ask):
+            raise TransactionError("invalid bargaining interval")
+        if abs(deal.escrow - deal.payment - deal.turnover_cost) > 1e-7 or owner.cash < deal.escrow:
+            raise TransactionError("insufficient landlord funds or incorrect escrow")
+        self._check_move(t.id, deal.destination_id, deal.destination_rent,
+                         transfer=deal.payment, income_month=deal.execute_month)
+        # Commit only after every precondition has passed.
+        owner.cash -= deal.escrow
+        city.pending.append(deal)
+        self.emit("buyout_scheduled", **asdict(deal), landlord_id=owner.id)
+
+    def cancel_buyout(self, deal, reason):
+        owner = self.city.landlords[self.city.apartments[deal.source_id].owner_id]
+        owner.cash += deal.escrow
+        self.city.pending.remove(deal)
+        self.emit("buyout_cancelled", tenant_id=deal.tenant_id, source_id=deal.source_id,
+                  escrow_refunded=deal.escrow, reason=reason)
+
+    def execute_buyout(self, deal):
+        city = self.city
+        if deal not in city.pending or deal.execute_month != city.month:
+            raise TransactionError("agreement is not due")
+        if city.tenants[deal.tenant_id].apartment_id != deal.source_id:
+            raise TransactionError("source tenancy changed")
+        self._check_move(deal.tenant_id, deal.destination_id, deal.destination_rent,
+                         transfer=deal.payment, own_reservation=True)
+        self._apply_move(deal.tenant_id, deal.destination_id, deal.destination_rent,
+                         transfer=deal.payment, reason="buyout",
+                         immediate_source=True)
+        city.pending.remove(deal)
+        self._emit_buyout_completed(deal)
+
+    def complete_expiry_buyout(self, deal):
+        city = self.city
+        tenant = city.tenants[deal.tenant_id]
+        apartment = city.apartments[deal.source_id]
+        owner = city.landlords[apartment.owner_id]
+        if (tenant.apartment_id != apartment.id or not self.policy.buyout_allowed(apartment)
+                or apartment.next_review_month != city.month or deal.execute_month != city.month
+                or tenant.id in city.committed_tenants()):
+            raise TransactionError("buyout requires an uncommitted tenant at lease expiry")
+        if not (0 <= deal.ask <= deal.payment <= deal.bid and deal.bid > deal.ask):
+            raise TransactionError("invalid bargaining interval")
+        if abs(deal.escrow - deal.payment - deal.turnover_cost) > 1e-7 or owner.cash < deal.escrow:
+            raise TransactionError("insufficient landlord funds or incorrect total cost")
+        self._check_move(tenant.id, deal.destination_id, deal.destination_rent, transfer=deal.payment)
+        owner.cash -= deal.escrow
+        self._apply_move(tenant.id, deal.destination_id, deal.destination_rent, transfer=deal.payment, reason="buyout")
+        self._emit_buyout_completed(deal)
+
+    def _emit_buyout_completed(self, deal):
+        city = self.city
+        self.emit("buyout_completed", **asdict(deal),
+                  monthly_income_added=annuity_payment(deal.payment, self.payout_months, self.monthly_discount_rate),
+                  annuity_income=city.tenants[deal.tenant_id].annuity_income_at(city.month),
+                  income_stream_start_month=city.month, income_stream_end_month=city.month+self.payout_months,
+                  landlord_id=city.apartments[deal.source_id].owner_id)
+
+    def schedule_move(self, move):
+        city = self.city
+        tenant = city.tenants[move.tenant_id]
+        if tenant.apartment_id != move.source_id or move.source_id not in city.leases:
+            raise TransactionError("source tenancy changed")
+        if move.execute_month != city.month + 1:
+            raise TransactionError("move must execute next month")
+        if tenant.id in city.committed_tenants():
+            raise TransactionError("tenant already committed")
+        self._check_move(tenant.id, move.destination_id, move.destination_rent,
+                         income_month=move.execute_month)
+        city.pending_moves.append(move)
+        self.emit("move_scheduled", **asdict(move))
+
+    def cancel_move(self, move, reason):
+        self.city.pending_moves.remove(move)
+        fields = asdict(move)
+        fields["reason"] = reason
+        self.emit("move_cancelled", **fields)
+
+    def execute_move(self, move):
+        city = self.city
+        if move not in city.pending_moves or move.execute_month != city.month:
+            raise TransactionError("move is not due")
+        if city.tenants[move.tenant_id].apartment_id != move.source_id:
+            raise TransactionError("source tenancy changed")
+        self._check_move(move.tenant_id, move.destination_id, move.destination_rent,
+                         own_reservation=True)
+        self._apply_move(move.tenant_id, move.destination_id, move.destination_rent,
+                         reason=move.reason)
+        city.pending_moves.remove(move)
+        self.emit("move_completed", **asdict(move))

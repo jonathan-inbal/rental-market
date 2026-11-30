@@ -1,0 +1,7 @@
+id,owner_id,neighborhood_id,quality,operating_cost,stabilized,last_rent,next_review_month
+A1,L1,N1,1.0,250,true,600,2
+A2,L1,N1,1.1,250,true,1500,6
+A3,L2,N1,0.9,250,false,1800,12
+A4,L1,N2,1.2,250,true,1150,12
+A5,L2,N2,1.0,250,true,1000,12
+A6,L2,N2,1.3,250,false,1300,12

@@ -1,0 +1,155 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+from matplotlib import pyplot as plt
+
+from rental_abm.config import SCENARIOS
+from rental_abm.sweep_reporting import SUMMARY_PLOTS, plot_sweep, save_cumulative_surplus_tables, save_sweep_reports, save_surplus_matrices, save_welfare_surface
+from rental_abm.welfare import PRODUCER_SURPLUS_BASIS
+
+
+class SweepReportingTests(unittest.TestCase):
+    def test_welfare_surface_uses_information_x_immigration_y_and_window_total_z(self):
+        rates, scores = [.05, .11], [.2, .8]
+        meta = dict(report_burn_in_months=0, immigration_rates=rates, information_scores=scores, surplus_window=[2, 3],
+                    seed=12, scenario="buyout_reset", stabilized_share=1.)
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            records = []
+            for i, rate in enumerate(rates):
+                for j, score in enumerate(scores):
+                    folder = root / f"cell_{i}_{j}"
+                    folder.mkdir()
+                    amount = (1 + 10*i + j) * 1e6
+                    pd.DataFrame(dict(month=[1, 2, 3], consumer_surplus=[9e9, -1, 1],
+                                      producer_surplus=[0, amount, amount],
+                                      social_surplus=[9e9, amount-1, amount+1])).to_csv(folder/"monthly_surplus.csv", index=False)
+                    records.append(dict(run_directory=folder.name, seed=12, scenario="buyout_reset",
+                                        immigration_rate=rate, information_score=score))
+            runs = pd.DataFrame(records[::-1])
+            with patch("mpl_toolkits.mplot3d.axes3d.Axes3D.plot_surface", autospec=True) as surface:
+                save_welfare_surface(runs, root, meta)
+                _, x, y, z = surface.call_args.args
+                self.assertEqual(x.tolist(), [[.2, .8], [.2, .8]])
+                self.assertEqual(y.tolist(), [[5, 5], [11, 11]])
+                self.assertEqual(z.tolist(), [[2, 4], [22, 24]])
+            with self.assertRaises(ValueError):
+                save_welfare_surface(runs.iloc[1:], root, meta)
+
+    def setUp(self):
+        self.rates = [.01, .03, .07]
+        self.scores = [.25, 1.]
+        rows = []
+        for policy_index, policy in enumerate(SCENARIOS):
+            for score in self.scores:
+                for rate in self.rates:
+                    value = policy_index + score + 100*rate
+                    rows.append(dict(scenario=policy, immigration_rate=rate, information_score=score, months=600,
+                                     consumer_surplus=value*1_000_000, social_surplus=value*2_000_000,
+                                     landlord_cash_profit=value*1_000_000,
+                                     **{fields[0]: value for fields in SUMMARY_PLOTS.values()}))
+        self.summary = pd.DataFrame(rows)
+
+    def test_immigration_on_x_axis_and_information_in_panel_titles(self):
+        def check_figure(fig, output):
+            self.assertEqual(len(fig.axes), 2)
+            for score, panel in zip(self.scores, fig.axes):
+                self.assertEqual(panel.get_title(loc="left"), f"{100*score:g}% information")
+                for policy_index, line in enumerate(panel.lines):
+                    self.assertEqual(list(line.get_xdata()), self.rates)
+                    self.assertEqual(list(line.get_ydata()), [policy_index + score + 100*r for r in self.rates])
+            plt.close(fig)
+
+        with patch("rental_abm.sweep_reporting.save_figure", side_effect=check_figure) as save:
+            plot_sweep(self.summary, Path("plots"), self.rates, self.scores)
+        self.assertEqual(save.call_count, len(SUMMARY_PLOTS))
+
+    def test_social_surplus_matrix_values_and_orientation(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            save_surplus_matrices(self.summary, root, self.rates, self.scores)
+            for scenario in SCENARIOS:
+                csv = root / "surplus" / f"social_surplus_{scenario}.csv"
+                actual = pd.read_csv(csv, index_col="Information score")
+                self.assertEqual(list(actual.columns), ["1%", "3%", "7%"])
+                self.assertEqual(list(actual.index), ["25%", "100%"])
+                expected = self.summary[self.summary.scenario.eq(scenario)].pivot(
+                    index="information_score", columns="immigration_rate", values="social_surplus")
+                expected.index = actual.index
+                expected.columns = actual.columns
+                pd.testing.assert_frame_equal(actual, expected, check_dtype=False)
+            self.assertTrue((root/"plots"/"social_surplus_matrix.png").read_bytes().startswith(b"\x89PNG"))
+            self.assertTrue((root/"plots"/"social_surplus_matrix.pdf").read_bytes().startswith(b"%PDF"))
+
+    def test_standard_reports_use_producer_surplus_in_cumulative_tables(self):
+        manifest = dict(immigration_rates=self.rates, information_scores=self.scores, months=600,
+                        surplus_utility_reference="suburbs", producer_surplus_basis=PRODUCER_SURPLUS_BASIS,
+                        stabilized_shares=dict(free_market=0., stabilized=.5, buyout_reset=1.))
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            summary = self.summary.assign(
+                producer_surplus=self.summary.landlord_cash_profit+500,
+                social_surplus=self.summary.social_surplus+500)
+            save_sweep_reports(summary, root, manifest)
+            totals = pd.read_csv(root/"cumulative_surplus.csv")
+            self.assertEqual(len(totals), len(self.summary))
+            self.assertTrue(totals.months.eq(480).all())
+            self.assertTrue((totals.consumer_surplus + totals.producer_surplus).eq(totals.total_social_surplus).all())
+            self.assertEqual(sorted(totals.producer_surplus), sorted(summary.producer_surplus))
+            for prefix in ("01", "03", "07"):
+                self.assertTrue((root/"plots"/f"cumulative_surplus_{prefix}pct.png").is_file())
+                self.assertTrue((root/"plots"/f"cumulative_surplus_{prefix}pct.pdf").is_file())
+
+    def test_archived_reports_use_the_saved_accounting_basis(self):
+        manifest = dict(information_scores=self.scores, months=600,
+                        stabilized_shares=dict(free_market=0., stabilized=.5, buyout_reset=1.))
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            save_cumulative_surplus_tables(self.summary, root, manifest, "suburbs")
+            totals = pd.read_csv(root/"cumulative_surplus.csv")
+            self.assertEqual(sorted(totals.producer_surplus), sorted(self.summary.landlord_cash_profit))
+
+    @patch("rental_abm.sweep_reporting.save_surplus_matrices")
+    @patch("rental_abm.sweep_reporting.plot_sweep")
+    @patch("rental_abm.sweep_reporting.save_figure", side_effect=lambda fig, path: plt.close(fig))
+    def test_selected_window_includes_both_endpoints_and_checks_the_ledger(self, *_):
+        summary = self.summary.head(1).assign(run_directory="arm", producer_surplus=300.)
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            (root/"arm").mkdir()
+            source = root/"arm"/"monthly_surplus.csv"
+            ledger = pd.DataFrame(dict(month=[1, 2, 3, 4], consumer_surplus=[100, -10, 20, 100],
+                                       producer_surplus=[200, 30, 40, 200], social_surplus=[300, 20, 60, 300]))
+            ledger.to_csv(source, index=False)
+            manifest = dict(report_burn_in_months=0, immigration_rates=[.01], information_scores=[.25], months=4, surplus_window=[2, 3],
+                            producer_surplus_basis=PRODUCER_SURPLUS_BASIS,
+                            stabilized_shares=dict(stabilized=.5, buyout_reset=1.))
+            save_sweep_reports(summary, root, manifest)
+            row = pd.read_csv(root/"cumulative_surplus_months_2_3.csv").iloc[0]
+            self.assertEqual((row.first_month, row.last_month, row.months), (2, 3, 2))
+            self.assertEqual((row.consumer_surplus, row.producer_surplus, row.total_social_surplus), (10, 70, 80))
+            ledger.loc[2, "month"] = 2
+            ledger.to_csv(source, index=False)
+            with self.assertRaisesRegex(ValueError, "Incomplete surplus ledger"):
+                save_sweep_reports(summary, root, manifest)
+
+    def test_cumulative_figures_label_the_accounting_basis(self):
+        summary = self.summary.assign(producer_surplus=self.summary.landlord_cash_profit)
+        manifest = dict(information_scores=self.scores, months=600,
+                        stabilized_shares=dict(free_market=0., stabilized=.5, buyout_reset=1.))
+        labels = []
+
+        def record_label(fig, output):
+            labels.append(next(text.get_text() for text in fig.texts if "Producer surplus" in text.get_text()))
+            plt.close(fig)
+
+        with TemporaryDirectory() as scratch, patch("rental_abm.sweep_reporting.save_figure", side_effect=record_label):
+            for metadata, basis in ((manifest, "rent less maintenance and renovation costs"),
+                                    (dict(manifest, producer_surplus_basis=PRODUCER_SURPLUS_BASIS), PRODUCER_SURPLUS_BASIS)):
+                labels.clear()
+                save_cumulative_surplus_tables(summary, Path(scratch), metadata, "suburbs")
+                self.assertEqual(len(labels), len(self.rates))
+                self.assertTrue(all(basis in label for label in labels))

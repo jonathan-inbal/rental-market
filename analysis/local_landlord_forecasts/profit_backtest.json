@@ -1,0 +1,455 @@
+{
+  "additional_stock_test": {
+    "seed": 124,
+    "policy": "stabilized",
+    "spending": 2.0,
+    "origins": [
+      240,
+      325
+    ],
+    "opening": {
+      "n": 1087,
+      "mean_realized": -117.47,
+      "model": {
+        "mae": 10929.94,
+        "rmse": 15835.44,
+        "bias": 2178.94,
+        "r2": 0.6043
+      },
+      "full_collection": {
+        "mae": 31622.9,
+        "rmse": 47457.22,
+        "bias": 31416.92,
+        "r2": -2.5538
+      },
+      "fitted_collection": {
+        "mae": 18728.59,
+        "rmse": 28194.57,
+        "bias": 9358.59,
+        "r2": -0.2543
+      },
+      "predicted_first": 0.152,
+      "observed_first": 0.1187,
+      "brier": 0.0841,
+      "brier_training_mean": 0.1047,
+      "mae_after_unplanned_investments": 12911.41
+    },
+    "renewal": {
+      "n": 5125,
+      "mean_realized": 17115.97,
+      "model": {
+        "mae": 5641.45,
+        "rmse": 9368.25,
+        "bias": -1357.11,
+        "r2": 0.8224
+      },
+      "full_collection": {
+        "mae": 4027.56,
+        "rmse": 12416.31,
+        "bias": 3033.33,
+        "r2": 0.688
+      },
+      "fitted_collection": {
+        "mae": 8386.94,
+        "rmse": 12192.71,
+        "bias": -4556.81,
+        "r2": 0.6991
+      },
+      "predicted_first": 0.8591,
+      "observed_first": 0.9541,
+      "brier": 0.0708,
+      "brier_training_mean": 0.1363,
+      "mae_after_unplanned_investments": 6845.33
+    }
+  },
+  "archive": "joint_calibration_20261123T152352_376950Z",
+  "features": [
+    "intercept",
+    "log_ask_to_signed",
+    "log_listed_to_signed",
+    "vacancy_pressure",
+    "log1p_listing_age",
+    "log_quality_to_5",
+    "log_signed_to_1500",
+    "regulated"
+  ],
+  "coefficients": {
+    "first": [
+      -1.6821726748934953,
+      -5.287023742541224,
+      1.7893471347409302,
+      -1.1503267349419712,
+      -0.15472205372956227,
+      2.6273003037354217,
+      0.7027326446812541,
+      0.2745993062110608
+    ],
+    "later": [
+      -0.5462950204204418,
+      -2.3667077678603565,
+      0.46368904381306253,
+      -0.6991211772086695,
+      -0.7343091190613104,
+      0.8129386804830345,
+      0.7882640360687213,
+      0.1304459244886951,
+      -0.13084489923119322
+    ],
+    "renewal": [
+      0.11294101819760231,
+      -2.2886054352374074,
+      1.8577844107490407,
+      -2.353604679253208,
+      1.1374228564623992,
+      2.3324778821659407,
+      -1.47598928360728,
+      0.009924282930368032,
+      -2.549459856345106
+    ],
+    "mature": [
+      0.06116730662995577,
+      0.6620545717875322
+    ],
+    "incumbent_mature": [
+      0.7456650606866309,
+      0.20014941119700777
+    ]
+  },
+  "later_features": [
+    "intercept",
+    "log_ask_to_signed",
+    "log_listed_to_signed",
+    "vacancy_pressure",
+    "log1p_listing_age",
+    "log_quality_to_5",
+    "log_signed_to_1500",
+    "regulated",
+    "log1p_own_vacancy_months"
+  ],
+  "renewal_features": [
+    "intercept",
+    "log_ask_to_signed",
+    "log_listed_to_signed",
+    "vacancy_pressure",
+    "log1p_listing_age",
+    "log_quality_to_5",
+    "log_signed_to_1500",
+    "regulated",
+    "log_offer_to_current_contract"
+  ],
+  "training_seed": 125,
+  "training_origins": [
+    25,
+    204
+  ],
+  "last_training_outcome_month": 239,
+  "test_seed": 126,
+  "test_origins": [
+    240,
+    325
+  ],
+  "last_test_outcome_month": 360,
+  "training_offers": 52408,
+  "holdout_offers": 23421,
+  "fit": {
+    "all": {
+      "n": 23421,
+      "mean_realized": 18235.54,
+      "model": {
+        "mae": 6931.34,
+        "rmse": 10398.76,
+        "bias": -1042.69,
+        "r2": 0.8925
+      },
+      "full_collection": {
+        "mae": 8062.29,
+        "rmse": 18734.06,
+        "bias": 7215.55,
+        "r2": 0.651
+      },
+      "fitted_collection": {
+        "mae": 10873.12,
+        "rmse": 15719.89,
+        "bias": -3820.98,
+        "r2": 0.7543
+      },
+      "predicted_first": 0.7192,
+      "observed_first": 0.7744,
+      "brier": 0.1037,
+      "brier_training_mean": 0.1463,
+      "mae_after_unplanned_investments": 8364.81
+    },
+    "opening": {
+      "n": 4198,
+      "mean_realized": 2633.39,
+      "model": {
+        "mae": 9556.75,
+        "rmse": 13682.31,
+        "bias": -3.76,
+        "r2": 0.7803
+      },
+      "full_collection": {
+        "mae": 22918.02,
+        "rmse": 35494.97,
+        "bias": 22678.36,
+        "r2": -0.4784
+      },
+      "fitted_collection": {
+        "mae": 17100.35,
+        "rmse": 24159.43,
+        "bias": 2124.68,
+        "r2": 0.3151
+      },
+      "predicted_first": 0.1967,
+      "observed_first": 0.1546,
+      "brier": 0.0998,
+      "brier_training_mean": 0.1313,
+      "mae_after_unplanned_investments": 10780.98
+    },
+    "renewal": {
+      "n": 19223,
+      "mean_realized": 21642.81,
+      "model": {
+        "mae": 6358.0,
+        "rmse": 9532.37,
+        "bias": -1269.57,
+        "r2": 0.9067
+      },
+      "full_collection": {
+        "mae": 4818.04,
+        "rmse": 12347.86,
+        "bias": 3838.71,
+        "r2": 0.8435
+      },
+      "fitted_collection": {
+        "mae": 9513.2,
+        "rmse": 13176.3,
+        "bias": -5119.42,
+        "r2": 0.8218
+      },
+      "predicted_first": 0.8332,
+      "observed_first": 0.9098,
+      "brier": 0.1046,
+      "brier_training_mean": 0.1496,
+      "mae_after_unplanned_investments": 7837.15
+    }
+  },
+  "by_policy_and_decision": {
+    "buyout_reset_opening": {
+      "n": 698,
+      "mean_realized": 12294.56,
+      "model": {
+        "mae": 8625.06,
+        "rmse": 11447.94,
+        "bias": -5257.0,
+        "r2": 0.9098
+      },
+      "full_collection": {
+        "mae": 12032.13,
+        "rmse": 15643.03,
+        "bias": 11773.07,
+        "r2": 0.8316
+      },
+      "fitted_collection": {
+        "mae": 17006.41,
+        "rmse": 22376.5,
+        "bias": -7876.68,
+        "r2": 0.6554
+      },
+      "predicted_first": 0.2747,
+      "observed_first": 0.245,
+      "brier": 0.1242,
+      "brier_training_mean": 0.1983,
+      "mae_after_unplanned_investments": 9071.43
+    },
+    "buyout_reset_renewal": {
+      "n": 4673,
+      "mean_realized": 19469.39,
+      "model": {
+        "mae": 5184.22,
+        "rmse": 7207.72,
+        "bias": -2199.94,
+        "r2": 0.942
+      },
+      "full_collection": {
+        "mae": 2756.88,
+        "rmse": 6557.85,
+        "bias": 1731.71,
+        "r2": 0.952
+      },
+      "fitted_collection": {
+        "mae": 8152.54,
+        "rmse": 10393.4,
+        "bias": -6345.24,
+        "r2": 0.8793
+      },
+      "predicted_first": 0.8646,
+      "observed_first": 0.9253,
+      "brier": 0.0953,
+      "brier_training_mean": 0.1449,
+      "mae_after_unplanned_investments": 7564.39
+    },
+    "free_market_opening": {
+      "n": 1991,
+      "mean_realized": 516.19,
+      "model": {
+        "mae": 9720.56,
+        "rmse": 12608.3,
+        "bias": 878.78,
+        "r2": 0.749
+      },
+      "full_collection": {
+        "mae": 25468.37,
+        "rmse": 36275.43,
+        "bias": 25305.53,
+        "r2": -1.078
+      },
+      "fitted_collection": {
+        "mae": 16183.15,
+        "rmse": 22234.21,
+        "bias": 4023.03,
+        "r2": 0.2193
+      },
+      "predicted_first": 0.1572,
+      "observed_first": 0.1226,
+      "brier": 0.091,
+      "brier_training_mean": 0.1076,
+      "mae_after_unplanned_investments": 11168.21
+    },
+    "free_market_renewal": {
+      "n": 4789,
+      "mean_realized": 24919.22,
+      "model": {
+        "mae": 8704.22,
+        "rmse": 11999.18,
+        "bias": -242.94,
+        "r2": 0.875
+      },
+      "full_collection": {
+        "mae": 8661.09,
+        "rmse": 18017.07,
+        "bias": 7794.37,
+        "r2": 0.7182
+      },
+      "fitted_collection": {
+        "mae": 11730.6,
+        "rmse": 16561.04,
+        "bias": -2829.26,
+        "r2": 0.7619
+      },
+      "predicted_first": 0.7205,
+      "observed_first": 0.8259,
+      "brier": 0.1707,
+      "brier_training_mean": 0.1747,
+      "mae_after_unplanned_investments": 10362.01
+    },
+    "stabilized_opening": {
+      "n": 1035,
+      "mean_realized": 1673.71,
+      "model": {
+        "mae": 11300.14,
+        "rmse": 18026.99,
+        "bias": 2721.54,
+        "r2": 0.6123
+      },
+      "full_collection": {
+        "mae": 30076.48,
+        "rmse": 47771.32,
+        "bias": 29833.05,
+        "r2": -1.7228
+      },
+      "fitted_collection": {
+        "mae": 19934.59,
+        "rmse": 30483.36,
+        "bias": 7386.66,
+        "r2": -0.1087
+      },
+      "predicted_first": 0.1633,
+      "observed_first": 0.1217,
+      "brier": 0.0925,
+      "brier_training_mean": 0.107,
+      "mae_after_unplanned_investments": 12885.98
+    },
+    "stabilized_renewal": {
+      "n": 5057,
+      "mean_realized": 22324.26,
+      "model": {
+        "mae": 6801.71,
+        "rmse": 10554.96,
+        "bias": -1486.33,
+        "r2": 0.8841
+      },
+      "full_collection": {
+        "mae": 4840.84,
+        "rmse": 13263.01,
+        "bias": 3840.3,
+        "r2": 0.817
+      },
+      "fitted_collection": {
+        "mae": 9645.91,
+        "rmse": 13753.5,
+        "bias": -5078.49,
+        "r2": 0.8032
+      },
+      "predicted_first": 0.8348,
+      "observed_first": 0.9254,
+      "brier": 0.1015,
+      "brier_training_mean": 0.1449,
+      "mae_after_unplanned_investments": 8200.93
+    },
+    "vacancy_reset_opening": {
+      "n": 474,
+      "mean_realized": -604.78,
+      "model": {
+        "mae": 6433.86,
+        "rmse": 9363.58,
+        "bias": -1925.81,
+        "r2": 0.8829
+      },
+      "full_collection": {
+        "mae": 12604.95,
+        "rmse": 16956.33,
+        "bias": 12079.41,
+        "r2": 0.616
+      },
+      "fitted_collection": {
+        "mae": 14902.66,
+        "rmse": 18069.1,
+        "bias": -2611.24,
+        "r2": 0.564
+      },
+      "predicted_first": 0.3207,
+      "observed_first": 0.2278,
+      "brier": 0.117,
+      "brier_training_mean": 0.1856,
+      "mae_after_unplanned_investments": 7075.55
+    },
+    "vacancy_reset_renewal": {
+      "n": 4704,
+      "mean_realized": 19733.7,
+      "model": {
+        "mae": 4658.42,
+        "rmse": 7305.37,
+        "bias": -1157.5,
+        "r2": 0.9384
+      },
+      "full_collection": {
+        "mae": 2928.61,
+        "rmse": 7794.88,
+        "bias": 1902.98,
+        "r2": 0.9299
+      },
+      "fitted_collection": {
+        "mae": 8464.74,
+        "rmse": 10935.84,
+        "bias": -6277.22,
+        "r2": 0.862
+      },
+      "predicted_first": 0.9152,
+      "observed_first": 0.963,
+      "brier": 0.0498,
+      "brier_training_mean": 0.1336,
+      "mae_after_unplanned_investments": 5146.56
+    }
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "source": "https://www2.census.gov/programs-surveys/popest/datasets/2020-2024/national/asrh/nc-est2024-agesex-res.csv",
+  "source_year": 2024,
+  "age_bands": [
+    "18-24",
+    "25-34",
+    "35-44",
+    "45-54",
+    "55-59",
+    "60-64",
+    "65-74",
+    "75-84",
+    "85+"
+  ],
+  "adult_counts": [
+    31363181,
+    46453864,
+    45539224,
+    40780356,
+    20359928,
+    21301797,
+    35444962,
+    19299813,
+    6435143
+  ],
+  "adult_probabilities": [
+    0.11747465902355768,
+    0.17399867168214606,
+    0.17057277485971256,
+    0.15274784837543406,
+    0.07626061908529573,
+    0.07978850548240128,
+    0.1327634727183113,
+    0.07228982772485437,
+    0.02410362104828697
+  ],
+  "household_income_source": "https://www2.census.gov/library/publications/2025/demo/acsbr-025.pdf",
+  "annual_median_by_age": [
+    46651,
+    92084,
+    92084,
+    100055,
+    100055,
+    100055,
+    59648,
+    59648,
+    59648
+  ],
+  "note": "Adult population age shares; broad householder-age income MEDIANS are used only as relative income-shape multipliers, not group means. ABCD remain synthetic groups."
+}

@@ -1,0 +1,9 @@
+id,income,alpha,theta,apartment_id,arrival_month
+T1,4000,0.4,"{""amenity"": 0.4, ""access"": 0.15}",A1,0
+T2,4500,0.4,"{""amenity"": 0.4, ""access"": 0.15}",A2,0
+T3,4200,0.4,"{""amenity"": 0.4, ""access"": 0.15}",A3,0
+T4,5000,0.4,"{""amenity"": 0.4, ""access"": 0.15}",,3
+T5,3800,0.4,"{""amenity"": 0.4, ""access"": 0.15}",,7
+T6,5200,0.4,"{""amenity"": 0.4, ""access"": 0.15}",,13
+T7,4700,0.4,"{""amenity"": 0.4, ""access"": 0.15}",,18
+T8,5500,0.4,"{""amenity"": 0.4, ""access"": 0.15}",,25

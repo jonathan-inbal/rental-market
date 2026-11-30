@@ -1,0 +1,615 @@
+"""TOML configuration with explicit validated baseline parameters."""
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+import math
+import json
+import tomllib
+from .report_window import DEFAULT_REPORT_BURN_IN
+from .profit_coefficients import ProfitModel, standard_profit_model
+
+SCENARIOS = ("free_market", "stabilized", "buyout_reset")
+SWEEP_STABILIZED_SHARES = {"free_market": 0., "stabilized": .5, "buyout_reset": 1.}
+FOUR_POLICY_SHARES = {**SWEEP_STABILIZED_SHARES, "stabilized_full": 1.}
+PERPETUAL_STABILIZATION = ("stabilized", "stabilized_full")
+MATCHED_BUYOUT_SCENARIOS = (*SCENARIOS, "vacancy_reset")
+ALL_SCENARIOS = (*MATCHED_BUYOUT_SCENARIOS, "stabilized_full")
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/city_900_units_540_households_360_months.toml"
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    scenario: str
+    months: int
+    seed: int
+    data_dir: str
+    save_dir: str
+    initial_state_path: str | None = None
+    initialization: str = "matching"
+    initial_price_discovery: bool = False
+    initial_price_discovery_max_rounds: int = 240
+    initial_rent_maintenance_multiplier: float | None = None
+    initial_matching_reconsideration: bool = True
+    comparison_shared_initialization: bool = True
+    initial_population_mode: str = "city_choice"
+    initial_selection_max_rounds: int = 240
+    initial_stabilized_share: float | str = 0.5
+    units_per_landlord: int | None = None
+    reserve_units_per_initial_unit: int = 0
+    report_burn_in_months: int = DEFAULT_REPORT_BURN_IN
+
+    def __post_init__(self):
+        if self.scenario == "stabilized_full":
+            object.__setattr__(self, "initial_stabilized_share", 1.)
+
+
+@dataclass(frozen=True)
+class EconomyConfig:
+    annual_cap: float
+    review_interval: int
+    horizon: int
+    annual_discount_rate: float  # effective annual rate, shared by all agents
+    buyout_payout_years: float  # duration of each purchased monthly income stream
+    turnover_cost: float
+    bargaining_share: float
+    utility_tolerance: float
+    root_tolerance: float
+    search_limit: int | str
+    outside_rent: float
+    outside_quality: float
+    outside_attributes: dict[str, float]
+    inflation_rate: float = 0.0  # constant-dollar default; optional shared annual price-level change
+    income_inflation_enabled: bool = False
+    maintenance_cost_model: str = "affine"
+    maintenance_quality_sensitivity: float = 1.0
+    maintenance_rent_share: float = 0.15
+    maintenance_rent_review_years: float = 1.0
+    immigration_sampling_mode: str = "census"
+    demographics: dict = field(default_factory=dict)
+    coethnic_preference_strength: float = 0.3
+    immigration_rate: float = 0.005  # annual arrivals as a fraction of initial households
+    outside_option_mode: str = "initial_average"
+    neighborhood_income_effect: float = 1.0
+    neighborhood_income_feedback_start_month: int = 0
+    neighborhood_income_feedback_after_matching: bool = False
+    income_reference_mode: str = "initial"
+    utility_quality_reference: float | None = None
+    utility_attribute_reference: float = 0.
+    suburbs_rent_index: str = "occupied_contracts"
+    suburbs_index_months: int = 12
+    suburbs_index_quality: float = 5.
+    suburbs_quality_elasticity: float = 0.5
+    renovation_evidence: str = "rent_per_quality"
+    renovation_relet_prior_months: int = 1
+    renovation_tenancy: str = "displace"
+    buyouts_enabled: bool = True
+    buyout_no_deal: str = "stay"
+    lifecycle_enabled: bool = False
+    retirement_age: float = 65.
+    retirement_income_ratio: float = 0.7
+    stabilized_cap_mode: str = "fixed"
+    income_preference_sensitivity: float = 1.0
+    spending_utility_multiplier: float = 2.0
+    monthly_nonhousing_expenses: float = 300.0
+    surplus_utility_reference: str = "suburbs"
+    buyout_surplus_accounting: str = "lump_sum_at_completion"
+    reserve_premium_p10: float = .15
+    reserve_premium_median: float = .40
+    initialize_missing_tenant_ages: bool = True
+    attachment_max_bonus: float = 0.2
+    attachment_tenure_scale_months: float = 60.0
+    attachment_age_min: float = 18.0
+    attachment_age_max: float = 80.0
+    attachment_young_age_factor: float = 0.5
+    tenant_moving_cost_income_share: float = 0.0
+    tenant_moving_cost_months: int = 24
+    preference_noise_std: float = 0.1  # Log-space spread of multiplicative taste perturbations.
+    suburbs_affinity_mean: float = 0.0
+    suburbs_affinity_std: float = 1.0
+    suburbs_pricing_mode: str = "median_ratio"
+    suburbs_occupancy_base: str = "all_units"
+    suburbs_ratio_min: float = 0.5
+    suburbs_ratio_max: float = 5.0
+    suburbs_ratio_occupancy_low: float = 0.70
+    suburbs_ratio_occupancy_high: float = 0.95
+    suburbs_ratio_at_low: float = 1.0
+    suburbs_ratio_at_high: float = 0.7
+    suburbs_target_occupancy: float = 0.85
+    suburbs_rent_adjustment_speed: float = 1.0 # Annual log rent response per occupancy gap.
+    suburbs_maintenance_floor_enabled: bool = False
+    suburbs_initial_maintenance_cost: float | None = None
+
+    renovation_enabled: bool = True
+    renovation_valuation_mode: str = "incremental"
+    renovation_horizon_months: int | None = 120  # Shared rule counts from commitment. None replays the historical perpetuity.
+    renovation_cooldown_months: int = 120
+    randomize_initial_renovation_timing: bool = True
+    renovation_lookback_months: int = 3
+    renovation_quality_gains: tuple[float, ...] = (1.0, 2.0, 3.0)
+    renovation_rent_multipliers: tuple[float, ...] = (4.0, 10.0, 20.0)
+    renovation_durations: tuple[int, ...] = (2, 4, 6)
+    degradation_enabled: bool = True
+    randomize_initial_degradation_timing: bool = True
+    degradation_interval_months: int = 120
+    degradation_quality_loss: float = 1.0
+    minimum_quality: float = 1.0
+    maximum_quality: float | None = 10.0
+    commuting_enabled: bool = True
+    core_neighborhood_id: str | None = None
+    core_workplace_share: float = 0.75
+    core_commute_min: float = 20.0
+    core_commute_max: float = 40.0
+    adjacent_commute_min: float = 25.0
+    adjacent_commute_max: float = 35.0
+    commute_diagonal_adjacency: bool = False
+    same_neighborhood_commute: float = 10.0
+    suburbs_peripheral_commute: float = 60.0
+    suburbs_core_commute: float = 90.0
+    commute_utility_strength: float = 1.5
+    commute_income_sensitivity: float = 1.0
+
+    tenant_information_rule: str = "legacy"
+    tenant_information_min: float = 0.25
+    tenant_information_max: float = 0.75
+    landlord_information_rule: str = "legacy"
+    landlord_information_min: float = 0.25
+    landlord_information_max: float = 0.75
+    buyout_landlord_years: float | None = None
+    buyout_tenant_forecast: str = "standard"
+    renewal_timing: str = "advance"
+
+    @property
+    def monthly_inflation_rate(self) -> float:
+        return math.expm1(math.log1p(self.inflation_rate) / 12)
+
+    @property
+    def maintenance_rent_review_months(self) -> int:
+        return round(12 * self.maintenance_rent_review_years)
+
+
+    @property
+    def buyout_payout_months(self) -> int:
+        return round(12 * self.buyout_payout_years)
+
+    @property
+    def buyout_landlord_months(self) -> int:
+        return self.horizon if self.buyout_landlord_years is None else round(12 * self.buyout_landlord_years)
+
+    @property
+    def monthly_discount_rate(self) -> float:
+        return math.expm1(math.log1p(self.annual_discount_rate) / 12)
+
+    @property
+    def monthly_discount_factor(self) -> float:
+        return 1 / (1 + self.monthly_discount_rate)
+
+
+@dataclass(frozen=True)
+class PricingConfig:
+    lookback_months: int
+    minimum_observations: int
+    acceptance_intercept: float
+    acceptance_slope: float
+    grid_min_multiplier: float
+    grid_max_multiplier: float
+    grid_points: int
+    vacancy_discount_rate: float = 0.02
+    withdrawal_rule: str = "market_support"
+    vacancy_floor_multiple: float = 1.2
+    vacancy_floor_months: int = 6  # Legacy floor-clock rule only.
+    withdrawal_use_current_unregulated_leases: bool = True
+    comparable_quality_band: float = 1.0
+    comparable_quality_adjustment: float = 0.10
+    comparable_markup: float = 0.0  # Only archived signed-contract pricing uses this setting.
+    comparable_evidence: str = "posted_listings"
+    renewal_discount: float = 0.02
+    vacancy_wait_weights: tuple[float, ...] = ()
+    vacancy_rent_intercept: float = 0.
+    vacancy_rent_wait_discount: float = 0.
+    opening_listing_markup: float = 0.
+    vacancy_markdown_after_months: int = 1
+    opening_rent_rule: str = "comparable"
+    opening_hazard_weights: tuple[float, ...] = ()
+    opening_horizon_months: int = 36
+    rental_horizon_rule: str = "fixed"
+    vacancy_forecast_limit_months: int = 36
+    occupied_rent_cap_multiple: float | None = None
+    reserve_horizon_months: int = 240
+    vacancy_deadline_months: int = 24
+    profit_model: ProfitModel = field(default_factory=standard_profit_model)
+
+    def __post_init__(self):
+        for key in ("opening_hazard_weights", "vacancy_wait_weights"):
+            object.__setattr__(self, key, tuple(getattr(self,key)))
+        if isinstance(self.profit_model, dict):
+            object.__setattr__(self, "profit_model", ProfitModel(**self.profit_model))
+
+
+@dataclass(frozen=True)
+class ComponentConfig:
+    utility: str
+    consumption: str
+    search: str
+    pricing: str
+    valuation: str
+    landlord_valuation: str
+    bargaining: str
+
+
+@dataclass(frozen=True)
+class IncomeChange:
+    month: int
+    multiplier: float
+    tenant_id: str = "*"
+
+
+@dataclass(frozen=True)
+class Config:
+    run: RunConfig
+    economy: EconomyConfig
+    pricing: PricingConfig
+    components: ComponentConfig
+    income_changes: tuple[IncomeChange, ...] = field(default_factory=tuple)
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+    def validate(self) -> None:
+        r, e, p = self.run, self.economy, self.pricing
+        if type(r.report_burn_in_months) is not int or r.report_burn_in_months < 0:
+            raise ValueError("report_burn_in_months must be a nonnegative integer")
+        if type(r.reserve_units_per_initial_unit) is not int or r.reserve_units_per_initial_unit < 0:
+            raise ValueError("reserve_units_per_initial_unit must be a nonnegative integer")
+        if not (0 < e.reserve_premium_p10 < e.reserve_premium_median < math.inf):
+            raise ValueError("Reserve premiums must satisfy 0 < p10 < median and be finite")
+        share = r.initial_stabilized_share
+        if share != "input" and (isinstance(share, bool) or not isinstance(share, (int, float))
+                                 or not 0 <= share <= 1):
+            raise ValueError("initial_stabilized_share must be a fraction between 0 and 1 or 'input'")
+        from .information import SCORE_RULES
+        for role in ("tenant", "landlord"):
+            rule = getattr(e, f"{role}_information_rule")
+            lower = getattr(e, f"{role}_information_min")
+            upper = getattr(e, f"{role}_information_max")
+            if rule != "legacy" and rule not in SCORE_RULES:
+                raise ValueError(f"Unknown {role} information rule: {rule}")
+            if not 0 <= lower <= upper <= 1:
+                raise ValueError(f"{role} information bounds must satisfy 0 <= min <= max <= 1")
+        if e.buyout_tenant_forecast not in ("standard", "payout") or e.renewal_timing not in ("advance", "expiry"):
+            raise ValueError("Invalid buyout tenant forecast or renewal timing")
+        if any(not math.isfinite(value) or value < 0 for value in
+               (p.comparable_quality_band, p.comparable_quality_adjustment, p.comparable_markup)):
+            raise ValueError("Comparable pricing parameters must be finite and nonnegative")
+        if p.withdrawal_rule not in ("market_support", "legacy_quote", "vacancy_clock", "vacancy_duration"):
+            raise ValueError("unknown withdrawal_rule")
+        if (not math.isfinite(p.vacancy_floor_multiple) or p.vacancy_floor_multiple < 1
+                or type(p.vacancy_floor_months) is not int or p.vacancy_floor_months < 1):
+            raise ValueError("invalid vacancy floor or duration")
+        if (e.utility_quality_reference is not None and
+                (not math.isfinite(e.utility_quality_reference) or e.utility_quality_reference <= 0)):
+            raise ValueError("utility quality reference must be positive")
+        if (not math.isfinite(e.utility_attribute_reference) or
+                e.suburbs_rent_index not in ("occupied_contracts", "market_signings")
+                or type(e.suburbs_index_months) is not int or e.suburbs_index_months < 1
+                or not math.isfinite(e.suburbs_index_quality) or e.suburbs_index_quality <= 0
+                or not math.isfinite(e.suburbs_quality_elasticity) or e.suburbs_quality_elasticity < 0
+                or e.renovation_evidence not in ("owner_comparables", "rent_per_quality", "shared_profit")
+                or type(e.renovation_relet_prior_months) is not int or e.renovation_relet_prior_months < 0
+                or e.renovation_tenancy not in ("displace", "vacant_only")
+                or e.buyout_no_deal not in ("stay", "ordinary_choice")
+                or type(e.buyouts_enabled) is not bool or type(e.lifecycle_enabled) is not bool
+                or not math.isfinite(e.retirement_age) or e.retirement_age < 18
+                or not 0 < e.retirement_income_ratio <= 1):
+            raise ValueError("invalid economic review settings")
+        if e.renovation_evidence == "owner_comparables" and e.renovation_valuation_mode != "incremental":
+            raise ValueError("Owner-comparable renovation appraisal requires incremental valuation")
+        if not isinstance(p.withdrawal_use_current_unregulated_leases,bool):
+            raise ValueError("withdrawal_use_current_unregulated_leases must be boolean")
+        if not isinstance(r.initial_matching_reconsideration,bool) or not isinstance(r.comparison_shared_initialization,bool):
+            raise ValueError("initial_matching_reconsideration and comparison_shared_initialization must be boolean")
+        if r.initial_population_mode not in ("fixed","city_choice"):
+            raise ValueError("initial_population_mode must be fixed or city_choice")
+        if e.income_reference_mode not in ("initial", "current"):
+            raise ValueError("income_reference_mode must be initial or current")
+        if e.surplus_utility_reference not in ("suburbs", "zero"):
+            raise ValueError("surplus_utility_reference must be suburbs or zero")
+        if e.buyout_surplus_accounting not in ("lump_sum_at_completion", "housing_only"):
+            raise ValueError("Unknown buyout_surplus_accounting")
+        if not isinstance(r.initial_selection_max_rounds,int) or isinstance(r.initial_selection_max_rounds,bool) or r.initial_selection_max_rounds<1:
+            raise ValueError("initial_selection_max_rounds must be a positive integer")
+        if r.initial_population_mode=="city_choice" and r.initial_price_discovery:
+            raise ValueError("city_choice initialization holds opening quotes fixed; disable initial_price_discovery")
+        if not isinstance(e.income_inflation_enabled, bool):
+            raise ValueError("income_inflation_enabled must be boolean")
+        if e.maintenance_cost_model not in ("affine", "input_linear"):
+            raise ValueError("invalid maintenance_cost_model")
+        if (type(e.maintenance_rent_share) not in (int, float)
+                or not math.isfinite(e.maintenance_rent_share) or not 0 <= e.maintenance_rent_share <= 1):
+            raise ValueError("maintenance_rent_share must be a fraction between 0 and 1")
+        if type(e.maintenance_rent_review_years) not in (int, float):
+            raise ValueError("maintenance_rent_review_years must specify a positive whole number of months")
+        review_months = 12 * e.maintenance_rent_review_years
+        if (not math.isfinite(review_months) or review_months < 1
+                or not math.isclose(review_months, round(review_months), abs_tol=1e-9, rel_tol=0)):
+            raise ValueError("maintenance_rent_review_years must specify a positive whole number of months")
+        if r.units_per_landlord is not None and (type(r.units_per_landlord) is not int or r.units_per_landlord < 1):
+            raise ValueError("units_per_landlord must be a positive integer")
+        if any(not math.isfinite(v) or v < 0 for v in (e.maintenance_quality_sensitivity, e.coethnic_preference_strength)):
+            raise ValueError("maintenance sensitivity and coethnic strength must be finite and nonnegative")
+        if e.immigration_sampling_mode not in ("census", "bootstrap"):
+            raise ValueError("invalid immigration_sampling_mode")
+        from .demographics import census_spec
+        spec = census_spec(**e.demographics)
+        spec.validate()
+        if e.immigration_sampling_mode == "census" and (spec.age_model != "census" or any(spec.age_income_rho)):
+            raise ValueError("Census candidate sampling requires census ages and zero copula correlation")
+        if r.scenario not in ALL_SCENARIOS:
+            raise ValueError(f"scenario must be one of {ALL_SCENARIOS}")
+        if r.initial_rent_maintenance_multiplier is not None and (not math.isfinite(r.initial_rent_maintenance_multiplier) or r.initial_rent_maintenance_multiplier < 1):
+            raise ValueError("initial_rent_maintenance_multiplier must be finite and >= 1, or None for pricing-rule initialization")
+        if not isinstance(r.initial_price_discovery,bool) or not isinstance(r.initial_price_discovery_max_rounds,int) or r.initial_price_discovery_max_rounds < 1:
+            raise ValueError("invalid initial price discovery settings")
+        if e.stabilized_cap_mode not in ("fixed","inflation"):
+            raise ValueError("stabilized_cap_mode must be fixed or inflation")
+        if not isinstance(e.neighborhood_income_feedback_start_month,int) or e.neighborhood_income_feedback_start_month < 0:
+            raise ValueError("neighborhood income feedback start month must be nonnegative")
+        if not isinstance(e.neighborhood_income_feedback_after_matching, bool):
+            raise ValueError("neighborhood_income_feedback_after_matching must be a boolean")
+        if r.initialization not in ("matching", "assigned"):
+            raise ValueError("initialization must be 'matching' or 'assigned'")
+        if e.outside_option_mode not in ("initial_average", "fixed"):
+            raise ValueError("outside_option_mode must be 'initial_average' or 'fixed'")
+        if any(not math.isfinite(rate) or rate < 0 for rate in (e.inflation_rate, e.immigration_rate)):
+            raise ValueError("inflation_rate and immigration_rate must be finite and nonnegative")
+        if any(not math.isfinite(v) or v < 0 for v in (e.neighborhood_income_effect, e.income_preference_sensitivity)):
+            raise ValueError("neighborhood_income_effect and income_preference_sensitivity must be finite and nonnegative")
+        if any(not math.isfinite(v) or v < 0 for v in (e.preference_noise_std, e.suburbs_affinity_std)):
+            raise ValueError("preference_noise_std and suburbs_affinity_std must be finite and nonnegative")
+        if e.suburbs_pricing_mode not in ("median_ratio","feedback"):
+            raise ValueError("invalid suburbs_pricing_mode")
+        if e.suburbs_occupancy_base not in ("all_units", "on_market"):
+            raise ValueError("suburbs_occupancy_base must be all_units or on_market")
+        values=(e.suburbs_ratio_min,e.suburbs_ratio_max,e.suburbs_ratio_occupancy_low,
+                e.suburbs_ratio_occupancy_high,e.suburbs_ratio_at_low,e.suburbs_ratio_at_high)
+        if not all(math.isfinite(v) for v in values):
+            raise ValueError("suburban ratio parameters must be finite")
+        if not 0 < e.suburbs_ratio_occupancy_low < e.suburbs_ratio_occupancy_high < 1:
+            raise ValueError("occupancy anchors must be ordered strictly inside (0,1)")
+        if not 0 < e.suburbs_ratio_min < e.suburbs_ratio_at_high < e.suburbs_ratio_at_low < e.suburbs_ratio_max:
+            raise ValueError("ratio bounds and anchor ratios must be strictly ordered")
+        if not math.isfinite(e.suburbs_target_occupancy) or not 0 < e.suburbs_target_occupancy < 1:
+            raise ValueError("suburbs_target_occupancy must be strictly between zero and one")
+        if not math.isfinite(e.suburbs_rent_adjustment_speed) or e.suburbs_rent_adjustment_speed < 0:
+            raise ValueError("suburbs_rent_adjustment_speed must be finite and nonnegative")
+        if not isinstance(e.suburbs_maintenance_floor_enabled,bool):
+            raise ValueError("suburbs_maintenance_floor_enabled must be boolean")
+        if e.suburbs_initial_maintenance_cost is not None and (not math.isfinite(e.suburbs_initial_maintenance_cost) or e.suburbs_initial_maintenance_cost < 0):
+            raise ValueError("suburbs_initial_maintenance_cost must be finite and nonnegative")
+        if not isinstance(e.initialize_missing_tenant_ages,bool):
+            raise ValueError("initialize_missing_tenant_ages must be boolean")
+        attachment_values=(e.attachment_max_bonus,e.attachment_tenure_scale_months,e.attachment_age_min,e.attachment_age_max,e.attachment_young_age_factor)
+        if not all(math.isfinite(v) for v in attachment_values) or e.attachment_max_bonus<0 or e.attachment_tenure_scale_months<=0:
+            raise ValueError("invalid attachment strength or tenure scale")
+        if not 0<=e.attachment_young_age_factor<=1 or not 0<=e.attachment_age_min<e.attachment_age_max:
+            raise ValueError("invalid attachment age settings")
+        if not math.isfinite(e.tenant_moving_cost_income_share) or e.tenant_moving_cost_income_share < 0:
+            raise ValueError("tenant_moving_cost_income_share must be finite and nonnegative")
+        if type(e.tenant_moving_cost_months) is not int or e.tenant_moving_cost_months < 1:
+            raise ValueError("tenant_moving_cost_months must be a positive integer")
+        if not math.isfinite(e.spending_utility_multiplier) or e.spending_utility_multiplier <= 0:
+            raise ValueError("spending_utility_multiplier must be positive and finite")
+        if (type(e.monthly_nonhousing_expenses) not in (int, float)
+                or not math.isfinite(e.monthly_nonhousing_expenses) or e.monthly_nonhousing_expenses < 0):
+            raise ValueError("monthly_nonhousing_expenses must be finite and nonnegative")
+        if not math.isfinite(e.suburbs_affinity_mean):
+            raise ValueError("suburbs_affinity_mean must be finite")
+        if not isinstance(e.commuting_enabled,bool) or not isinstance(e.commute_diagonal_adjacency,bool):
+            raise ValueError("commuting_enabled and commute_diagonal_adjacency must be boolean")
+        if not math.isfinite(e.core_workplace_share) or not 0 <= e.core_workplace_share <= 1:
+            raise ValueError("core_workplace_share must be between zero and one")
+        commute_values = (e.core_commute_min,e.core_commute_max,e.adjacent_commute_min,e.adjacent_commute_max,
+                          e.same_neighborhood_commute,e.suburbs_peripheral_commute,e.suburbs_core_commute,
+                          e.commute_utility_strength,e.commute_income_sensitivity)
+        if any(not math.isfinite(v) or v < 0 for v in commute_values):
+            raise ValueError("commute times and multiplier must be finite and nonnegative")
+        if e.core_commute_max < e.core_commute_min or e.adjacent_commute_max < e.adjacent_commute_min:
+            raise ValueError("commute draw bounds are reversed")
+        if any(not isinstance(value, bool) for value in
+               (e.renovation_enabled, e.degradation_enabled, e.randomize_initial_renovation_timing,
+                e.randomize_initial_degradation_timing)):
+            raise ValueError("renovation, degradation, and initial timing flags must be boolean")
+        if e.renovation_valuation_mode not in ("incremental", "total"):
+            raise ValueError("renovation_valuation_mode must be incremental or total")
+        if e.renovation_horizon_months is not None and (
+                type(e.renovation_horizon_months) is not int or e.renovation_horizon_months < 1):
+            raise ValueError("renovation_horizon_months must be a positive integer")
+        options = (e.renovation_quality_gains, e.renovation_rent_multipliers, e.renovation_durations)
+        if not options[0] or len({len(v) for v in options}) != 1:
+            raise ValueError("renovation options must have matching nonempty lengths")
+        if any(not math.isfinite(v) or v <= 0 for v in (*options[0], *options[1], e.degradation_quality_loss, e.minimum_quality)):
+            raise ValueError("renovation gains, cost multipliers, quality loss and floor must be positive and finite")
+        if e.maximum_quality is not None and (not math.isfinite(e.maximum_quality) or e.maximum_quality < e.minimum_quality):
+            raise ValueError("maximum_quality must be finite and at least minimum_quality, or None")
+        for value in (*options[2], e.renovation_cooldown_months, e.renovation_lookback_months, e.degradation_interval_months):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError("renovation and degradation month counts must be positive integers")
+        for name, value in (("months", r.months), ("horizon", e.horizon),
+                            ("review_interval", e.review_interval),
+                            ("lookback_months", p.lookback_months),
+                            ("opening_horizon_months", p.opening_horizon_months),
+                            ("reserve_horizon_months", p.reserve_horizon_months),
+                            ("vacancy_deadline_months", p.vacancy_deadline_months),
+                            ("minimum_observations", p.minimum_observations),
+                            ("grid_points", p.grid_points)):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if not isinstance(r.seed, int) or r.seed < 0:
+            raise ValueError("seed must be a nonnegative integer")
+        if e.review_interval != 12:
+            raise ValueError("annual caps currently require review_interval = 12")
+        if not math.isfinite(e.annual_discount_rate) or e.annual_discount_rate < 0:
+            raise ValueError("annual_discount_rate must be finite and >= 0")
+        for name, years in (("buyout_payout_years", e.buyout_payout_years),
+                            ("buyout_landlord_years", e.buyout_landlord_years)):
+            if years is None and name == "buyout_landlord_years":
+                continue
+            months = 12 * years
+            if not math.isfinite(months) or months < 1 or not math.isclose(months, round(months), abs_tol=1e-9, rel_tol=0):
+                raise ValueError(f"{name} must specify a positive whole number of months")
+        if not 0 <= e.bargaining_share <= 1:
+            raise ValueError("invalid discount or bargaining share")
+        values = (e.annual_cap,
+                  e.turnover_cost, e.utility_tolerance, e.outside_rent)
+        if any(not math.isfinite(v) or v < 0 for v in values):
+            raise ValueError("caps, costs, rates and tolerance must be finite and nonnegative")
+        if not (e.outside_quality > 0 and e.root_tolerance > 0):
+            raise ValueError("outside quality and root tolerance must be positive")
+        if e.search_limit != "all" and (not isinstance(e.search_limit, int)
+                                       or isinstance(e.search_limit, bool) or e.search_limit < 0):
+            raise ValueError("search_limit must be 'all' or a nonnegative integer")
+        if not (0 < p.grid_min_multiplier <= p.grid_max_multiplier and p.acceptance_slope > 0):
+            raise ValueError("invalid pricing grid or acceptance slope")
+        if not math.isfinite(p.vacancy_discount_rate) or not 0 <= p.vacancy_discount_rate <= 1:
+            raise ValueError("vacancy_discount_rate must be between 0 and 1")
+        if p.comparable_evidence not in ("posted_listings", "signed_contracts", "transactions_and_inventory"):
+            raise ValueError("Unknown comparable_evidence")
+        if (type(p.vacancy_markdown_after_months) is not int or p.vacancy_markdown_after_months < 1
+                or not math.isfinite(p.opening_listing_markup) or p.opening_listing_markup < 0
+                or not math.isfinite(p.vacancy_rent_intercept)
+                or not math.isfinite(p.vacancy_rent_wait_discount) or p.vacancy_rent_wait_discount < 0):
+            raise ValueError("Invalid opening rent or vacancy markdown schedule")
+        if p.opening_rent_rule not in ("comparable", "discounted_net_income", "shared_profit"):
+            raise ValueError("unknown opening_rent_rule")
+        shared = p.opening_rent_rule == "shared_profit"
+        if (p.rental_horizon_rule not in ("fixed", "term_plus_vacancy")
+                or type(p.vacancy_forecast_limit_months) is not int or p.vacancy_forecast_limit_months < 1
+                or (p.occupied_rent_cap_multiple is not None and
+                    (not math.isfinite(p.occupied_rent_cap_multiple) or p.occupied_rent_cap_multiple <= 0))
+                or (p.rental_horizon_rule == "term_plus_vacancy" and
+                    (not shared or p.occupied_rent_cap_multiple is None))):
+            raise ValueError("Invalid rental horizon or occupied-rent ceiling")
+        if shared != (p.comparable_evidence == "transactions_and_inventory"):
+            raise ValueError("Shared profit uses signed transactions and current inventory")
+        if self.components.landlord_valuation == "funded_profit" and not shared:
+            raise ValueError("Funded profit bids require shared discounted landlord valuations")
+        if shared != (p.withdrawal_rule == "vacancy_duration") or shared != (e.renovation_evidence == "shared_profit"):
+            raise ValueError("Shared valuations require shared renovation appraisal and the vacancy-duration deadline")
+        if shared and (e.renewal_timing != "expiry" or e.renovation_horizon_months is None
+                       or e.renovation_valuation_mode != "incremental" or p.renewal_discount != 0
+                       or p.vacancy_wait_weights or p.opening_listing_markup or p.comparable_markup
+                       or not isinstance(p.profit_model, ProfitModel)
+                       or self.components.pricing != "neighborhood_comparables"):
+            raise ValueError("Shared profit uses expiry offers, incremental finite projects, and its own price forecast")
+        if p.opening_rent_rule == "discounted_net_income":
+            from .listing_pressure import FEATURES
+            if (len(p.opening_hazard_weights) != len(FEATURES)
+                    or not all(map(math.isfinite, p.opening_hazard_weights))
+                    or p.opening_hazard_weights[1] <= 0
+                    or p.comparable_evidence != "posted_listings"
+                    or self.components.pricing != "neighborhood_comparables"
+                    or p.vacancy_wait_weights or p.opening_listing_markup or p.vacancy_markdown_after_months != 1):
+                raise ValueError("Discounted opening quotes require a price-sensitive lease hazard, posted comparables and a forecast-based markdown schedule")
+        if p.vacancy_wait_weights:
+            from .listing_pressure import FEATURES
+            if (len(p.vacancy_wait_weights) != len(FEATURES) or not all(map(math.isfinite, p.vacancy_wait_weights))
+                    or p.comparable_evidence != "posted_listings" or p.withdrawal_rule != "vacancy_clock"
+                    or self.components.pricing != "neighborhood_comparables"):
+                raise ValueError("Vacancy forecasts require valid weights, posted comparables and the vacancy clock")
+        if p.comparable_evidence == "posted_listings" and p.comparable_markup != 0:
+            raise ValueError("Posted-listing pricing requires a zero comparable_markup")
+        if not 0 <= p.renewal_discount <= 1:
+            raise ValueError("renewal_discount must be between 0 and 1")
+        numeric = [p.acceptance_intercept, p.acceptance_slope, p.grid_min_multiplier,
+                   p.grid_max_multiplier, e.annual_discount_rate, e.bargaining_share,
+                   e.outside_quality, e.root_tolerance, *e.outside_attributes.values()]
+        if not all(math.isfinite(v) for v in numeric):
+            raise ValueError("all numeric parameters must be finite")
+        for change in self.income_changes:
+            if not isinstance(change.month, int) or change.month < 1 or not math.isfinite(change.multiplier) or change.multiplier <= 0:
+                raise ValueError("invalid income change")
+
+
+def load_config(path: str | Path) -> Config:
+    path = Path(path).resolve()
+    with path.open("rb") as f:
+        raw = tomllib.load(f)
+    run = dict(raw["run"])
+    # Relative paths are relative to the TOML file, never the shell's working directory.
+    for key in ("data_dir", "save_dir"):
+        run[key] = str((path.parent / run[key]).resolve())
+    if run.get("initial_state_path"):
+        run["initial_state_path"] = str((path.parent / run["initial_state_path"]).resolve())
+    cfg = Config(RunConfig(**run), EconomyConfig(**raw["economy"]),
+                 PricingConfig(**raw["pricing"]), ComponentConfig(**raw["components"]),
+                 tuple(IncomeChange(**x) for x in raw.get("income_changes", [])))
+    cfg.validate()
+    return cfg
+
+
+def load_saved_config(run_dir: str | Path) -> Config:
+    """Replay archived inputs, keeping assumptions/seed and redirecting the output."""
+    run_dir = Path(run_dir).resolve()
+    raw = json.loads((run_dir / "config_resolved.json").read_text())
+    run = dict(raw["run"])
+    run["data_dir"] = str(run_dir / "inputs")
+    run.setdefault("initialization", "assigned")  # Preserve pre-matching archives.
+    run.setdefault("initial_matching_reconsideration", False)
+    run.setdefault("comparison_shared_initialization", False)
+    run.setdefault("initial_population_mode", "fixed")
+    run.setdefault("initial_stabilized_share", "input")
+    raw["pricing"].setdefault("withdrawal_rule","legacy_quote")
+    if "comparable_evidence" not in raw["pricing"]:
+        raw["pricing"]["comparable_evidence"] = "signed_contracts"
+        raw["pricing"].setdefault("comparable_markup", 0.05)
+    raw["pricing"].setdefault("withdrawal_use_current_unregulated_leases",False)
+    raw["pricing"].setdefault("vacancy_discount_rate",0.05)
+    run["save_dir"] = str(run_dir.parent)
+    snapshot = run_dir / "initial_state.json"
+    run["initial_state_path"] = str(snapshot) if snapshot.is_file() else None
+    # Missing fields in old archives describe the pre-inflation/migration model.
+    raw["economy"].setdefault("inflation_rate", 0.0)
+    raw["economy"].setdefault("income_inflation_enabled", False)
+    raw["economy"].setdefault("maintenance_cost_model", "input_linear")
+    raw["economy"].setdefault("maintenance_rent_share", 0.0)
+    raw["economy"].setdefault("immigration_sampling_mode", "bootstrap")
+    raw["economy"].setdefault("coethnic_preference_strength", 0.0)
+    raw["economy"].setdefault("immigration_rate", 0.0)
+    raw["economy"].setdefault("outside_option_mode", "fixed")
+    raw["economy"].setdefault("neighborhood_income_effect", 0.0)
+    raw["economy"].setdefault("income_reference_mode", "current")
+    raw["economy"].setdefault("income_preference_sensitivity", 0.0)
+    raw["economy"].setdefault("preference_noise_std", 0.0)
+    raw["economy"].setdefault("suburbs_pricing_mode", "feedback")
+    raw["economy"].setdefault("suburbs_occupancy_base", "on_market")
+    raw["economy"].setdefault("attachment_max_bonus", 0.0)
+    raw["economy"].setdefault("initialize_missing_tenant_ages", False)
+    raw["economy"].setdefault("spending_utility_multiplier", 1.0)
+    raw["economy"].setdefault("monthly_nonhousing_expenses", 0.0)
+    raw["economy"].setdefault("surplus_utility_reference", "zero")
+    raw["economy"].setdefault("buyout_surplus_accounting", "housing_only")
+    raw["economy"].setdefault("suburbs_affinity_mean", 0.0)
+    raw["economy"].setdefault("suburbs_affinity_std", 0.0)
+    raw["economy"].pop("annual_work_hours", None)
+    raw["economy"].pop("commute_cost_multiplier", None)
+    raw["economy"].setdefault("commuting_enabled", False)
+    raw["economy"].setdefault("minimum_quality", 0.5)
+    raw["economy"].setdefault("maximum_quality", None)
+    raw["economy"].setdefault("renovation_enabled", False)
+    raw["economy"].setdefault("renovation_valuation_mode", "total")
+    raw["economy"].setdefault("renovation_horizon_months", None)
+    raw["economy"].setdefault("randomize_initial_renovation_timing", False)
+    raw["economy"].setdefault("degradation_enabled", False)
+    raw["economy"].setdefault("randomize_initial_degradation_timing", False)
+    raw["economy"].setdefault("suburbs_maintenance_floor_enabled", False)
+    raw["economy"].setdefault("suburbs_target_occupancy", 0.8)
+    raw["economy"].setdefault("suburbs_rent_adjustment_speed", 0.0)
+    economy = EconomyConfig(**raw["economy"])
+    if raw["pricing"].get("opening_rent_rule") == "discounted_net_income":
+        # Before opening quotes had their own horizon they used the buyout horizon.
+        raw["pricing"].setdefault("opening_horizon_months", economy.buyout_landlord_months)
+    elif raw["pricing"].get("opening_rent_rule")=="shared_profit" and "profit_model" not in raw["pricing"]:
+        raw["pricing"]["profit_model"]=ProfitModel()
+    cfg = Config(RunConfig(**run), economy,
+                 PricingConfig(**raw["pricing"]), ComponentConfig(**raw["components"]),
+                 tuple(IncomeChange(**x) for x in raw.get("income_changes", [])))
+    cfg.validate()
+    return cfg

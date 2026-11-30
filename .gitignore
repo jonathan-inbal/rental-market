@@ -1,0 +1,10 @@
+.venv/
+.DS_Store
+/rental_abm.zip
+__pycache__/
+*.pyc
+*.egg-info/
+save/*
+!save/.gitkeep
+build/
+dist/

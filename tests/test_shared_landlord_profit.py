@@ -1,0 +1,505 @@
+"""Focused pricing, cash-flow, and transaction checks with no simulated time steps."""
+from dataclasses import asdict, replace
+import hashlib
+import json
+import math
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from common import ROOT
+from rental_abm.config import DEFAULT_CONFIG_PATH, load_config, load_saved_config
+from rental_abm.decisions import make_rules
+from rental_abm.decisions.interfaces import DecisionContext
+from rental_abm.decisions.valuation import funded_profit_bid
+from rental_abm.entities import Apartment, City, Landlord, Lease, Neighborhood, RentalRecord
+from rental_abm.landlord_appraisal import LandlordAppraisal
+from rental_abm.landlord_market import Evidence, MarketMonth, Observation
+from rental_abm.landlord_profit import Costs, RentForecast, annuity
+from rental_abm.profit_coefficients import ProfitModel
+from rental_abm.tenancy_cash import SignedTenancy
+from rental_abm.policies import make_policy
+from rental_abm.renovations import renovation_options
+from rental_abm.simulation import Simulation
+from rental_abm.transactions import Transactions, TransactionError
+
+
+def fixture(policy="free_market", month=25):
+    cfg = load_config(DEFAULT_CONFIG_PATH)
+    cfg = replace(cfg,run=replace(cfg.run,scenario=policy))
+    u = Apartment("A","L","N",5.,400.,True,1200.,month,available_from=0)
+    owner = Landlord("L",100000.,["A"],information_score=1.)
+    city = City({},{"L":owner},{"A":u},{"N":Neighborhood("N",100.,{})},month=month)
+    for q in range(3,10):
+        aid = str(q)
+        city.rental_history.append(RentalRecord(month-1,"T"+aid,aid,"N",500.*q,q,False))
+    sim = Simulation.__new__(Simulation)
+    sim.city,sim.config,sim.policy = city,cfg,make_policy(policy,0.)
+    sim.appraisal = LandlordAppraisal(cfg,city,sim.policy)
+    sim.rules = make_rules(cfg)
+    sim.events,sim.store = [],None
+    sim.transactions = Transactions(city,sim.policy,sim.emit,0.,240,withdrawal_rule="vacancy_duration",
+                                    vacancy_deadline_months=cfg.pricing.vacancy_deadline_months)
+    return sim,u
+
+
+def add_contract(sim, aid, area, quality, rent):
+    sim.city.apartments[aid]=Apartment(aid,"L",area,quality,100.,False,rent,0)
+    sim.city.leases[aid]=Lease("resident_"+aid,aid,rent,0,100)
+
+
+class SharedLandlordTests(unittest.TestCase):
+    def test_full_stabilization_carries_the_cap_through_turnover_and_project_appraisal(self):
+        sim,unit=fixture("stabilized_full")
+        self.assertEqual(sim.config.run.initial_stabilized_share,1.)
+        self.assertFalse(sim.policy.buyout_allowed(unit))
+        self.assertEqual(sim.policy.rent_after_turnover(unit,4000.,sim.city.month),unit.last_rent)
+        self.assertTrue(sim.appraisal.forecast(unit,quality=unit.quality+1,delay=2).perpetual)
+        unit.reserve_value=400.
+        self.assertEqual(sim.policy.rent_after_turnover(unit,4000.,sim.city.month),4000.)
+        unit.reserve_first_lease_month=1
+        self.assertEqual(sim.policy.rent_after_turnover(unit,4000.,sim.city.month),unit.last_rent)
+
+    def test_batched_cash_matches_each_fractional_ledger(self):
+        rents=np.array([1100.,1250.,1400.,1800.,1900.])
+        horizons=np.array([1.,3.75,12.,16.25,30.5])
+        offset=3
+        for policy in ("free_market","stabilized","buyout_reset"):
+            sim,unit=fixture(policy)
+            f=sim.appraisal.forecast(unit)
+            for age in (0,21,24):
+                path,_,_=f.path(rents,31,age,None)
+                for discount,growth,review in ((1.,1.,0),(.995,1.003,14),(.995,1.,60)):
+                    costs=Costs(420.,35.,90.,review,growth)
+                    tenancy=f.signed[False]
+                    actual=tenancy.cash_by_horizon(path.mass,path.prices,horizons,discount,costs,offset)
+                    for column,horizon in enumerate(horizons):
+                        def ledger(months):
+                            mass=path.mass[:months,column:column+1]
+                            prices=path.prices[:months,column:column+1]
+                            return np.array(tenancy.cash(mass,prices,months,discount,costs,offset))[:,0]
+                        lo=math.floor(horizon)
+                        expected=ledger(lo)+(horizon-lo)*(ledger(lo+1)-ledger(lo))
+                        np.testing.assert_allclose(np.array(actual)[:,column],expected,rtol=2e-13,atol=1e-10)
+
+    def test_quote_cap_uses_current_contracts_in_the_neighborhood_and_quality_band(self):
+        sim,u=fixture()
+        sim.city.landlords["L"].information_score=0.
+        add_contract(sim,"B","N",4.,1000.)
+        add_contract(sim,"C","N",6.,2000.)
+        add_contract(sim,"D","N",6.01,5000.)
+        add_contract(sim,"E","X",5.,5000.)
+        f=sim.appraisal.forecast(u)
+        self.assertEqual(f.cap_reference,(1500.,2,"quality_matches"))
+        self.assertEqual(f.quote_ceiling,1800.)
+        self.assertEqual(f.evidence.signed_count,0)
+        self.assertLessEqual(sim.appraisal.opening(u).rent,1800.)
+        u.last_listing_month=sim.city.month-1
+        u.asking_rent=9999.
+        sim._price_vacancies({})
+        self.assertEqual(u.asking_rent,1800.)
+        sim.city.leases["C"].rent=600.
+        sim.appraisal.refresh_occupied()
+        self.assertEqual(sim.appraisal.forecast(u).quote_ceiling,960.)
+        fallback=sim.appraisal.forecast(u,2.)
+        self.assertEqual(fallback.cap_reference[1:],(3,"quality_adjusted"))
+        self.assertAlmostEqual(fallback.quote_ceiling,1.2*2200.*(1.+.1*(2.-(4.+6.+6.01)/3)))
+
+    def test_grandfathered_renewal_and_no_offer_for_infeasible_vacancies(self):
+        sim,u=fixture(month=1)
+        add_contract(sim,"B","N",5.,500.)
+        sim.city.leases[u.id]=Lease("inc","A",2000.,0,1)
+        self.assertEqual(sim.appraisal.forecast(u).quote_ceiling,1500.)
+        self.assertEqual(sim.appraisal.renewal(u).rent,2000.)
+        del sim.city.leases[u.id]
+        u.operating_cost=1000.
+        sim.appraisal.refresh_occupied()
+        sim._price_vacancies({})
+        self.assertEqual(sim.events[-1]["event"],"listing_withheld")
+        self.assertNotIn(u,sim.city.available())
+        self.assertNotIn("A",sim.city.posted_rents.get(1,{}))
+        self.assertEqual(u.listing_start_month,1)
+        f=sim.appraisal.forecast(u)
+        self.assertEqual(sim.appraisal.opening(u).receipts,0.)
+        self.assertGreater(f.opening(f.floor,120).expenses,0.)
+        sim.city.month=5
+        sim.city.leases["B"].rent=2000.
+        sim._price_vacancies({})
+        self.assertIn(u,sim.city.available())
+        self.assertGreaterEqual(u.asking_rent,1200.)
+        self.assertEqual(u.listing_start_month,1)
+        sim.city.month=24
+        sim.city.leases["B"].rent=500.
+        sim._price_vacancies({})
+        sim.city.month=25
+        sim._withdraw_long_vacancies()
+        self.assertTrue(u.withdrawn)
+
+    def test_infeasible_protected_vacancy_keeps_accruing_upkeep_after_the_deadline(self):
+        sim,u=fixture("buyout_reset",month=25)
+        u.operating_cost=1000.
+        u.listing_start_month=1
+        add_contract(sim,"B","N",5.,500.)
+        sim._withdraw_long_vacancies()
+        sim._price_vacancies({})
+        self.assertFalse(u.withdrawn)
+        self.assertNotIn(u,sim.city.available())
+        self.assertEqual(u.listing_start_month,1)
+        f=sim.appraisal.forecast(u)
+        value=f.opening(f.floor,60)
+        self.assertEqual(value.receipts,0.)
+        self.assertAlmostEqual(value.active,annuity(60,f.v))
+
+    def test_pricing_window_counts_unsuccessful_months_and_prorates_last_cash_flow(self):
+        sim,u=fixture()
+        f=sim.appraisal.forecast(u)
+        winner=sim.appraisal.opening(u)
+        best=-math.inf
+        for quote in f.grid(f.floor,f.quote_ceiling):
+            path,_,_=f.path(np.array([quote]),24,0,None)
+            mass=path.mass[:,0]
+            wait=mass@np.arange(24)+24*path.unlet[0]
+            months=12.+wait
+            lo=math.floor(months)
+            low=f.evaluate(quote,lo)
+            high=f.evaluate(quote,lo+1)
+            best=max(best,low.net+(months-lo)*(high.net-low.net))
+            if quote==winner.rent:
+                self.assertAlmostEqual(winner.planning_wait,wait)
+                self.assertAlmostEqual(winner.valuation_months,months)
+        self.assertAlmostEqual(winner.net,best,places=7)
+        old,cap=950.,2000.
+        replacement=f.opening(f.floor,None,delay=1)
+        decision=f.planned_renewal(old,cap,f.floor)
+        self.assertAlmostEqual(decision.valuation_months,12.+(1.-decision.first)*(1.+replacement.planning_wait))
+        for r in np.linspace(old,cap,101):
+            p=f.probability(r,f.model.renewal,old)
+            h=12.+(1.-p)*(1.+replacement.planning_wait)
+            lo=math.floor(h)
+            a=f.renewal(old,cap,f.floor,lo,offered=r)
+            b=f.renewal(old,cap,f.floor,lo+1,offered=r)
+            self.assertGreaterEqual(decision.net+1e-6,a.net+(h-lo)*(b.net-a.net))
+
+    def test_saved_configuration_is_the_fitted_model_for_every_city(self):
+        asset=ROOT/"src/rental_abm/tenancy_forecast.json"
+        fitted=json.loads(asset.read_text())
+        scores=json.loads((ROOT/"analysis/local_landlord_forecasts/tenancy_backtest.json").read_text())
+        self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(),scores["model_sha256"])
+        for path in (ROOT/"configs").glob("city*.toml"):
+            c = load_config(path)
+            self.assertEqual((c.pricing.opening_horizon_months,c.economy.renovation_horizon_months,
+                              c.pricing.reserve_horizon_months,c.pricing.lookback_months,c.pricing.vacancy_deadline_months),
+                             (12,120,240,24,24))
+            self.assertEqual((c.pricing.rental_horizon_rule,c.pricing.vacancy_forecast_limit_months,
+                              c.pricing.occupied_rent_cap_multiple),("term_plus_vacancy",36,1.2))
+            self.assertIs(make_rules(c).landlord_valuation,funded_profit_bid)
+            self.assertEqual(c.pricing.renewal_discount,0.)
+            self.assertIsNotNone(c.pricing.profit_model.tenancy)
+            self.assertEqual(json.loads(json.dumps(asdict(c.pricing.profit_model))),fitted)
+            with tempfile.TemporaryDirectory() as d:
+                Path(d,"config_resolved.json").write_text(json.dumps(c.as_dict()))
+                self.assertEqual(asdict(load_saved_config(d).pricing),asdict(c.pricing))
+                archived=c.as_dict()
+                archived["pricing"]["profit_model"]=asdict(ProfitModel())
+                del archived["pricing"]["profit_model"]["tenancy"]
+                del archived["pricing"]["profit_model"]["price_knots"]
+                for key in ("rental_horizon_rule","vacancy_forecast_limit_months","occupied_rent_cap_multiple"):
+                    del archived["pricing"][key]
+                archived["pricing"]["opening_horizon_months"]=36
+                Path(d,"config_resolved.json").write_text(json.dumps(archived))
+                prior=load_saved_config(d).pricing
+                self.assertEqual((prior.profit_model,prior.rental_horizon_rule,prior.occupied_rent_cap_multiple,
+                                  prior.opening_horizon_months),(ProfitModel(),"fixed",None,36))
+
+    def test_sampling_date_quality_scope_and_public_vacancies(self):
+        sim,u=fixture(month=30)
+        c=sim.city
+        c.rental_history=[
+            RentalRecord(t,"T",aid,area,rent,5.,False) for t,aid,area,rent in
+            [(5,"old","N",44),(6,"valid","N",10),(12,"A","N",10000),(15,"other","X",5000),(30,"future","N",5000)]]
+        c.renewal_history=[RentalRecord(29,"T","valid","N",20,5.,True)]
+        rival=Apartment("B","L","N",7.,100.,False,850.,12,asking_rent=700.,last_listing_month=29,listing_start_month=25)
+        c.apartments["B"]=rival
+        m=MarketMonth.from_city(c,sim.config)
+        ev=m.evidence("L","N",1.,"A",5.,123.)
+        self.assertEqual((ev.base,ev.listed,ev.signed_count,ev.vacant_count,ev.mean_age),(20.,560.,1,1,5.))
+        self.assertEqual(m.evidence("L","N",0.,"A",5.,123.).base,123.)
+        self.assertIs(m.sample("vacant","L","N",.5),m.sample("vacant","L","N",.5))
+        rival.asking_rent=10000
+        self.assertEqual(m.evidence("L","N",1.,"A",5.,123.),ev)
+
+    def test_discounted_pv_matches_explicit_cash_ledger_over_every_signing_date(self):
+        sim,u=fixture()
+        for rate in (0.,.07):
+            e=replace(sim.config.economy,annual_discount_rate=rate)
+            p=replace(sim.config.pricing,vacancy_deadline_months=5,vacancy_discount_rate=.1)
+            costs=Costs(100.,10.,40.,4,1.01)
+            f=RentForecast(Evidence(1000.,900.,2,2,2,3.,0.),5.,False,p,e,math.inf,costs,950.)
+            horizon,delay,rent=19,2,1200.
+            val=f.opening(950.,horizon,rent=rent,delay=delay)
+            receipts=expenses=0.
+            remaining = 1.
+            for d in range(6):
+                failed=d==5
+                price=max(950.,rent*.9**max(0,d-max(1,math.ceil(val.wait))+1))
+                x = list(f.features)
+                x[1] = math.log(price/f.evidence.base)
+                if f.model.price_knots:
+                    x[-len(f.model.price_knots):]=[max(0.,math.log(price/k)) for k in f.model.price_knots]
+                weights = f.model.first if d==0 else f.model.later
+                if d:
+                    x.append(math.log1p(d))
+                h = 1./(1+math.exp(-sum(a*b for a,b in zip(x,weights,strict=True))))
+                mass = remaining if failed else remaining*h
+                remaining *= (1-h)
+                profile=f.model.tenancy.profile(f.evidence,False,False,False)
+                for i in range(delay,horizon):
+                    age=i-delay
+                    factor=mass*e.monthly_discount_factor**(i+1)
+                    active=float(not failed or age<5)
+                    if not failed and age>=d:
+                        band=np.searchsorted(f.model.tenancy.age_starts,age-d,side="right")-1
+                        same,other,active,growth,relative=profile[band]
+                        contract=price if age-d<12 else price*max(1.,growth)
+                        receipts+=factor*(same*contract+other*relative*1000.)
+                    expenses+=active*factor*(100*1.01**i+(10 if i<4 else 40))
+            self.assertAlmostEqual(val.receipts,receipts,places=8)
+            self.assertAlmostEqual(val.expenses,expenses,places=8)
+            self.assertLessEqual(val.wait,5.)
+
+    def test_same_signed_rent_and_successor_law_control_post_markdown_cash(self):
+        from types import SimpleNamespace
+        history=SimpleNamespace(age_starts=(0,1))
+        profile=np.array([[1.,0.,1.,1.,1.],[.4,.2,.8,1.,1.]])
+        mass=np.array([[0.,0.],[1.,1.]])
+        prices=np.array([[1500.,3000.],[400.,400.]])
+        costs=Costs(100.,0.,0.,4)
+        for permanent,third_month in ((True,240.),(False,560.)):
+            signed=SignedTenancy(history,profile,12,2000.,True,permanent,0.)
+            gross,expense,active,_=signed.cash(mass,prices,3,1.,costs,0)
+            np.testing.assert_allclose(gross,[400.+third_month]*2)
+            np.testing.assert_allclose(active,[2.8]*2)
+            np.testing.assert_allclose(expense,[280.]*2)
+
+    def test_owner_observes_move_in_prices_and_waits_only_from_visible_signed_units(self):
+        mask=MarketMonth(5,123,{"N":[Observation("same",5.,3000.),Observation("new",5.,1000.,new_lease=True,signed_wait=0),
+                                    Observation("self",5.,5000.,new_lease=True,signed_wait=9)]},
+                         {"N":[Observation("v",5.,800.)]},{"N":10},core="N")
+        e=mask.evidence("L","N",1.,"self",5.,1800.)
+        self.assertEqual((e.base,e.new_lease_rent,e.core),(2000.,1000.,True))
+        self.assertAlmostEqual(e.fast_lease_odds,math.log(2.))
+        self.assertAlmostEqual(e.low_ask_ratio,math.log(800./2000.))
+        none=mask.evidence("L","N",0.,"self",5.,1800.)
+        self.assertEqual((none.base,none.new_lease_rent,none.fast_lease_odds),(1800.,1800.,0.))
+
+    def test_permanent_positive_cap_starts_from_signature_and_advances_only_at_reviews(self):
+        from types import SimpleNamespace
+        history=SimpleNamespace(age_starts=(0,1,12))
+        profile=np.array([[1.,0.,1.,1.,1.],[.5,.5,1.,2.,2.],[.5,.5,1.,2.,2.]])
+        signed=SignedTenancy(history,profile,12,1000.,True,True,.03)
+        mass=np.ones((1,1))
+        forecast=signed.cash(mass,np.array([[100.]]),13,1.,Costs(0.,0.,0.,0),0)
+        self.assertAlmostEqual(forecast[0][0],12*100.+103.)
+        self.assertAlmostEqual(signed.accepted_curve(13,1.)(100.)[0],forecast[0][0])
+
+    def test_expensive_asks_have_lower_signing_probability_in_real_dollars(self):
+        sim,u=fixture()
+        f=sim.appraisal.forecast(u)
+        knots=f.model.price_knots
+        for co in (f.model.first,f.model.later):
+            prices=np.array([.8*knots[0],knots[0],knots[1],2*knots[1]])
+            self.assertTrue((np.diff(f.probability(prices,co))<0).all())
+        nominal=replace(f.evidence,base=2*f.evidence.base,listed=2*f.evidence.listed,
+                        new_lease_rent=2*f.evidence.new_lease_rent,last_contract=2*f.evidence.last_contract,
+                        price_index=2.)
+        twice=RentForecast(nominal,u.quality,False,sim.config.pricing,sim.config.economy,math.inf,f.costs)
+        self.assertAlmostEqual(f.probability(knots[1],f.model.first),twice.probability(2*knots[1],twice.model.first))
+
+    def test_opening_and_expiry_use_the_same_forecast_and_only_renewal_law_binds(self):
+        sim,u=fixture("buyout_reset")
+        f=sim.appraisal.forecast(u)
+        val=sim.appraisal.opening(u)
+        sim._price_vacancies({})
+        self.assertEqual(u.asking_rent,val.rent)
+        self.assertGreater(val.net,0.)
+        self.assertLess(f.probability(1800.,f.model.first),f.probability(1200.,f.model.first))
+        self.assertAlmostEqual(sim.events[-1]["valuation_months"],12+val.planning_wait)
+        u.operating_cost=3000.
+        sim.city.leases[u.id]=Lease("resident",u.id,u.last_rent,1,25)
+        quote=sim._expiry_offers({},set())["resident"]
+        self.assertEqual(quote,u.last_rent)
+        self.assertLess(quote,u.operating_cost)
+        self.assertEqual(sim.events[-1]["renewal_probability"],sim.appraisal.renewal(u).first)
+        self.assertEqual(sim.appraisal.renewal(u,120).rent,quote)
+
+    def test_unregulated_renewal_can_stay_below_cost_and_never_undercuts_current_rent(self):
+        sim,u=fixture()
+        u.operating_cost=20000.
+        sim.city.leases[u.id]=Lease("resident",u.id,u.last_rent,1,25)
+        val=sim.appraisal.renewal(u)
+        self.assertGreaterEqual(val.rent,u.last_rent)
+        self.assertLess(val.rent,u.operating_cost)
+        sim.city.landlords["L"].cash=75.
+        self.assertEqual(funded_profit_bid(60000.,100.,240,0.,500.,context=DecisionContext(sim.city,"resident","A")),0.)
+        sim.city.landlords["L"].cash=600.
+        self.assertEqual(funded_profit_bid(60000.,100.,240,0.,500.,context=DecisionContext(sim.city,"resident","A")),100.)
+        self.assertEqual(funded_profit_bid(2010.,1500.,240,0.,500.,context=DecisionContext(sim.city,"resident","A")),10.)
+
+    def test_withdrawal_deadline_does_not_require_the_floor_and_protects_leases(self):
+        sim,u=fixture(month=24)
+        u.listing_start_month=0
+        u.last_listing_month=23
+        u.asking_rent=4000.
+        sim._withdraw_long_vacancies()
+        self.assertFalse(u.withdrawn)
+        with self.assertRaises(TransactionError):
+            sim.transactions.withdraw_apartment("A",4000.,"early")
+        sim.city.month=25
+        sim._withdraw_long_vacancies()
+        self.assertTrue(u.withdrawn)
+        self.assertIsNone(u.listing_start_month)
+        sim._reactivate_withdrawn({})
+        self.assertTrue(u.withdrawn)
+        for pol,occupied in (("stabilized",False),("free_market",True)):
+            sim,u=fixture(pol)
+            u.listing_start_month=1
+            if occupied:
+                sim.city.leases[u.id]=Lease("res","A",1200.,1,25)
+            sim._withdraw_long_vacancies()
+            self.assertFalse(u.withdrawn)
+            with self.assertRaises(TransactionError):
+                sim.transactions.withdraw_apartment("A",1200.,"protected")
+
+    def test_reserve_opportunity_governs_entry_and_reentry_and_never_sets_the_ask(self):
+        sim,u=fixture()
+        u.reserve_value=1.
+        sim.city.reserve_apartments[u.id]=sim.city.apartments.pop(u.id)
+        sim.city.landlords["L"].apartment_ids.clear()
+        d=sim.appraisal.entry(u)
+        self.assertTrue(d.observed)
+        self.assertAlmostEqual(d.alternative_pv,d.rental.active)
+        sim._activate_reserve({})
+        self.assertEqual(u.reserve_first_entry_month,25)
+        self.assertEqual(sim.events[-1]["valuation_months"],240)
+        sim.city.month=26
+        sim.appraisal.begin_month()
+        before=sim.appraisal.opening(u)
+        u.reserve_value=100000.
+        self.assertEqual(sim.appraisal.opening(u),before)
+        self.assertEqual(sim._vacancy_floor(u),1.2*u.operating_cost)
+        u.withdrawn=True
+        sim._reactivate_withdrawn({})
+        self.assertTrue(u.withdrawn)
+        u.reserve_value=1.
+        sim.city.month=27
+        sim._reactivate_withdrawn({})
+        self.assertFalse(u.withdrawn)
+        self.assertEqual(sim.events[-1]["event"],"apartment_reentered")
+
+    def test_renovation_is_incremental_cash_funded_and_includes_lost_income_once(self):
+        sim,u=fixture()
+        u.last_rent=500.
+        opts=renovation_options(sim.city,u,sim.config.economy,sim.policy,appraisal=sim.appraisal)
+        self.assertTrue(opts)
+        for option in opts:
+            base=sim.appraisal.opening(u)
+            f=sim.appraisal.forecast(u)
+            self.assertAlmostEqual(option.baseline_operating_pv,f.opening(f.floor,120,rent=base.rent).net)
+            self.assertAlmostEqual(option.foregone_rent_pv,f.opening(f.floor,option.duration,rent=base.rent).net)
+            self.assertAlmostEqual(option.net_present_value,option.project_operating_pv-option.baseline_operating_pv-option.cost)
+            self.assertEqual(option.valuation_months,120)
+            self.assertGreater(option.expected_maintenance,u.operating_cost)
+        sim.city.landlords["L"].cash=100.
+        self.assertFalse(renovation_options(sim.city,u,sim.config.economy,sim.policy,appraisal=sim.appraisal))
+
+    def test_fixed_contract_at_zero_cap_and_conditional_signed_rent(self):
+        sim,u=fixture("stabilized")
+        f=sim.appraisal.forecast(u)
+        r=900.
+        val=f.opening(f.floor,36,rent=r)
+        never,price,lag=f.lease_outcomes(val)
+        self.assertTrue(0<=never<=1 and 0<=lag<=val.wait and f.floor<=price<=r)
+        self.assertLessEqual(val.receipts,r*annuity(36,f.v))
+
+    def test_uncapped_renewal_optimizes_the_full_continuous_interval(self):
+        sim,u=fixture()
+        f=sim.appraisal.forecast(u)
+        old=1100.
+        val=f.renewal(old,math.inf,f.floor,36)
+        # Independent brute-force check including rents above the opening-price grid.
+        grid=np.linspace(old,8*f.evidence.base,301)
+        competitor=max(f.renewal(old,math.inf,f.floor,36,offered=r).net for r in grid)
+        self.assertGreaterEqual(val.net+1e-6,competitor)
+        capped=f.renewal(old,old,f.floor,36)
+        self.assertEqual(capped.rent,old)
+
+    def test_monthly_markdown_changes_signing_odds_at_the_price_actually_posted(self):
+        sim,u=fixture()
+        f=sim.appraisal.forecast(u)
+        path,_,_=f.path(np.array([2000.]),12,0,1)
+        remaining=1.
+        for d in range(12):
+            price=max(f.floor,2000*(1-sim.config.pricing.vacancy_discount_rate)**d)
+            self.assertAlmostEqual(path.prices[d,0],price)
+            weights=f.model.later if d else f.model.first
+            x=list(f.features)
+            x[1]=math.log(price/f.evidence.base)
+            if f.model.price_knots:
+                x[-len(f.model.price_knots):]=[max(0.,math.log(price/k)) for k in f.model.price_knots]
+            if d:
+                x.append(math.log1p(d))
+            h=1./(1+math.exp(-sum(a*b for a,b in zip(weights,x,strict=True))))
+            self.assertAlmostEqual(path.mass[d,0],remaining*h)
+            remaining*=1-h
+
+    def test_standard_profit_report_uses_complete_unit_cash_flows(self):
+        import pandas as pd
+        from rental_abm.forecast_diagnostics import save_profit_scores
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)
+            (path/"config_resolved.json").write_text('{"run":{"report_burn_in_months":0}}')
+            df=pd.DataFrame([(m,aid,100*m if aid=="A" and m>1 else None,10.) for m in range(6) for aid in ("A","B")],
+                            columns=["month","apartment_id","contract_rent","maintenance_paid"])
+            df.to_csv(path/"apartments.csv",index=False)
+            offers=[("opening",1,"A",500.),("opening",5,"B",700.),("renewal",2,"B",300.)]
+            save_profit_scores(path,offers,3,0.,5)
+            got=pd.read_csv(path/"landlord_profit_forecast_errors.csv").set_index("decision")
+            self.assertEqual(got.loc["opening","offers"],2)
+            self.assertEqual(got.loc["opening","complete_windows"],1)
+            self.assertEqual(got.loc["opening","mean_realized_pv"],470.)
+            self.assertEqual(got.loc["renewal","mean_error"],330.)
+            save_profit_scores(path,[("opening",1,"A",0.,2.5)],12,0.,5)
+            got=pd.read_csv(path/"landlord_profit_forecast_errors.csv").set_index("decision")
+            self.assertEqual(got.loc["opening","mean_realized_pv"],-10.+190.+.5*290.)
+            save_profit_scores(path,[],36,.07,5)
+            self.assertEqual(pd.read_csv(path/"landlord_profit_forecast_errors.csv").complete_windows.sum(),0)
+
+    def test_completed_opening_leases_seed_the_first_clock_without_advancing_time(self):
+        sim,u=fixture(month=0)
+        sim.city.rental_history=[]
+        sim.city.initial_market_rents=[RentalRecord(0,"new","peer","N",1900.,5.,False)]
+        sim.appraisal.begin_month()
+        self.assertEqual(sim.appraisal.forecast(u).evidence.base,1200.)
+        sim.appraisal.begin_month(evidence_month=1)
+        self.assertEqual(sim.appraisal.forecast(u).evidence.base,1900.)
+        self.assertEqual(sim.city.month,0)
+
+    def test_no_history_and_no_cost_has_a_zero_executable_opening(self):
+        sim,u=fixture()
+        sim.city.rental_history=[]
+        u.last_rent=u.operating_cost=0.
+        self.assertEqual(sim.appraisal.opening(u).rent,0.)
+        self.assertEqual(sim.appraisal.opening(u).net,0.)
+
+    def test_buyout_bid_conditions_on_a_tenant_who_would_stay_without_payment(self):
+        sim,u=fixture("buyout_reset")
+        sim.city.leases[u.id]=Lease("T","A",u.last_rent,1,25)
+        quoted=sim.appraisal.renewal(u).rent
+        replacement,no_deal=sim.appraisal.buyout_alternatives(u,quoted)
+        h=sim.config.economy.buyout_landlord_months
+        f=sim.appraisal.forecast(u)
+        self.assertEqual(replacement,f.after_departure(f.floor,h))
+        self.assertEqual(no_deal,f.evaluate(quoted,h,occupied=True))
+        self.assertGreater(replacement.expenses,0.)

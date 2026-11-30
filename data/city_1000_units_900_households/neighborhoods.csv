@@ -1,0 +1,4 @@
+id,reference_rent,attributes
+N1,2200.0,"{""amenity"": 1.0, ""access"": 1.0}"
+N2,1600.0,"{""amenity"": 0.8, ""access"": 0.85}"
+N3,1000.0,"{""amenity"": 0.6, ""access"": 0.7}"

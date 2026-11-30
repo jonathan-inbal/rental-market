@@ -1,0 +1,178 @@
+"""Generate a reproducible synthetic city. This is not empirical calibration."""
+from pathlib import Path
+import argparse
+import csv
+import json
+import math
+import shutil
+import tempfile
+import sys
+import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from rental_abm.demographics import census_spec, draw_tenants
+
+FIELDS = {
+    "neighborhoods": ["id", "reference_rent", "attributes", "grid_x", "grid_y", "base_desirability"],
+    "landlords": ["id", "cash"],
+    "apartments": ["id", "owner_id", "neighborhood_id", "quality", "operating_cost",
+                   "stabilized", "last_rent", "next_review_month", "maintenance_base_cost"],
+    "tenants": ["id", "income", "alpha", "theta", "apartment_id", "arrival_month", "demographic_group", "head_age"],
+}
+
+
+def write_csv(path, records, fields):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(records)
+
+
+def generate(args):
+    out = Path(args.output_dir)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        raise ValueError("Output directory is not empty; choose a new directory")
+    dimensions = {name: getattr(args, name) for name in
+                  ("apartments", "neighborhoods", "months", "entries_per_month", "seed")}
+    for name, value in dimensions.items():
+        minimum = 1 if name in ("neighborhoods", "months") else 0
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}")
+    count = getattr(args, "tenants", None)
+    occupancy = .8 if args.occupancy is None else args.occupancy
+    if count is not None:
+        if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= args.apartments:
+            raise ValueError("tenants must be an integer between 0 and apartments")
+        if args.occupancy is not None:
+            raise ValueError("Choose tenants or occupancy, not both")
+    if not 0 <= occupancy <= 1 or not 0 <= args.stabilized_share <= 1:
+        raise ValueError("Occupancy and stabilization share must be between 0 and 1")
+    numeric = (args.min_reference_rent, args.max_reference_rent, args.min_income,
+               args.max_income, args.landlord_cash, args.operating_cost,
+               args.min_quality, args.max_quality, args.central_desirability, args.peripheral_desirability,
+               args.maintenance_quality_sensitivity, args.initial_rent_maintenance_multiplier)
+    if not all(math.isfinite(x) for x in numeric):
+        raise ValueError("All monetary parameters must be finite")
+    if not (0 < args.min_reference_rent <= args.max_reference_rent
+            and 0 < args.min_income <= args.max_income and args.operating_cost >= 0 and args.landlord_cash >= 0
+            and 0 < args.min_quality <= args.max_quality):
+        raise ValueError("Invalid rent/income/quality bounds or operating cost")
+    if args.maintenance_quality_sensitivity < 0:
+        raise ValueError("Maintenance quality sensitivity must be nonnegative")
+    if args.initial_rent_maintenance_multiplier < 1:
+        raise ValueError("Initial rent/maintenance multiplier must be >= 1")
+    spec = census_spec(income_means=tuple(args.group_income_means))
+    spec.validate()
+    rng = np.random.default_rng(args.seed)
+    side = math.ceil(math.sqrt(args.neighborhoods))
+    cells = [(k % side, k // side) for k in range(args.neighborhoods)]
+    center = min(range(len(cells)), key=lambda k: ((cells[k][0]-(side-1)/2)**2 +
+                                                 (cells[k][1]-(math.ceil(args.neighborhoods/side)-1)/2)**2, k))
+    neighborhoods = []
+    for k, (x, y) in enumerate(cells):
+        base = args.central_desirability if k == center else args.peripheral_desirability
+        reference = args.max_reference_rent if k == center else args.min_reference_rent
+        neighborhoods.append(dict(id=f"N{k+1}", reference_rent=reference,
+                                  attributes=json.dumps({"desirability": base}),
+                                  grid_x=x, grid_y=y, base_desirability=base))
+    landlords, apartments, tenants = [], [], []
+    initial_count = count if count is not None else int(round(args.apartments * occupancy))
+    for i in range(args.apartments):
+        nid = i % args.neighborhoods
+        quality = float(rng.uniform(args.min_quality, args.max_quality))
+        stabilized = bool(rng.random() < args.stabilized_share)
+        market = neighborhoods[nid]["reference_rent"] * quality
+        # Retain this draw even in maintenance-multiple mode so changing the
+        # rent rule preserves the same apartments, groups and raw preferences.
+        reference_initial_rent = market * (float(rng.uniform(.45,.8)) if stabilized else .95)
+        maintenance = args.operating_cost * (quality if args.maintenance_model == "linear" else .75 + args.maintenance_quality_sensitivity*.5*quality)
+        landlords.append(dict(id=f"L{i+1:05d}", cash=args.landlord_cash))
+        apartments.append(dict(id=f"A{i+1:05d}", owner_id=f"L{i+1:05d}", neighborhood_id=f"N{nid+1}",
+                               quality=quality, operating_cost=maintenance,
+                               stabilized=str(stabilized).lower(),
+                               maintenance_base_cost=args.operating_cost,
+                               last_rent=maintenance*args.initial_rent_maintenance_multiplier if args.initial_rent_mode == "maintenance_multiple" else reference_initial_rent,
+                               next_review_month=int(rng.integers(2,14))))
+    def add_tenant(arrival_month):
+        tenants.append(dict(id=f"T{len(tenants)+1:05d}", income=float(rng.uniform(args.min_income, args.max_income)),
+                            alpha=float(rng.uniform(.25,.45)),
+                            theta=json.dumps({"desirability":float(rng.uniform(.25,.65))}),
+                            apartment_id="", arrival_month=arrival_month))
+
+    for _ in range(initial_count):
+        add_tenant(0)
+    for month in range(1, args.months+1):
+        for _ in range(args.entries_per_month):
+            add_tenant(month)
+    if args.demographic_mode == "census":
+        # Separate stream keeps the apartment stock and preference draws stable.
+        samples = draw_tenants(len(tenants), spec, np.random.SeedSequence([args.seed, 2024]))
+        for tenant, sample in zip(tenants, samples):
+            tenant.update({k: sample[k] for k in ("income", "demographic_group", "head_age")})
+    # Stage all files so validation failures never leave a partially generated city.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="city_", dir=out.parent) as temporary:
+        stage = Path(temporary) / "data"
+        stage.mkdir()
+        for name, records in (("neighborhoods",neighborhoods),("landlords",landlords),
+                              ("apartments",apartments),("tenants",tenants)):
+            write_csv(stage / f"{name}.csv", records, FIELDS[name])
+        settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()}
+        settings["initial_tenants"] = initial_count
+        settings["initialization"] = "All apartments vacant; initial tenants search in month 0"
+        if args.demographic_mode == "census":
+            settings["demographic_spec"] = spec.as_dict()
+            settings["age_source"] = "https://www2.census.gov/programs-surveys/popest/datasets/2020-2024/national/asrh/nc-est2024-agesex-res.csv"
+            settings["income_shape_source"] = "https://www2.census.gov/library/publications/2025/demo/acsbr-025.pdf"
+        (stage / "generation_parameters.json").write_text(json.dumps(settings, indent=2, allow_nan=False))
+        if out.exists():
+            if any(out.iterdir()):
+                raise ValueError("Output directory became nonempty")
+            for path in stage.iterdir():
+                shutil.move(str(path), out / path.name)
+        else:
+            shutil.move(str(stage), out)
+    print(f"Generated {len(apartments)} apartments and {len(tenants)} households in {out}")
+    return out
+
+
+def make_parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--output-dir", type=Path, required=True)
+    p.add_argument("--apartments", type=int, default=120)
+    p.add_argument("--neighborhoods", type=int, default=9)
+    p.add_argument("--central-desirability", type=float, default=5.)
+    p.add_argument("--peripheral-desirability", type=float, default=5.)
+    population = p.add_mutually_exclusive_group()
+    population.add_argument("--tenants", type=int, help="Exact initial household count, from 0 to apartments")
+    population.add_argument("--occupancy", type=float, help="Initial tenant count as a fraction of apartment count (default: 0.8); occupancy is determined by matching")
+    p.add_argument("--stabilized-share", type=float, default=.7)
+    p.add_argument("--months", type=int, default=36)
+    p.add_argument("--entries-per-month", type=int, default=0, help="Additional future entrants (default: 0)")
+    p.add_argument("--seed", type=int, default=456)
+    p.add_argument("--min-reference-rent", type=float, default=500.)
+    p.add_argument("--max-reference-rent", type=float, default=1100.)
+    p.add_argument("--min-income", type=float, default=4000.)
+    p.add_argument("--max-income", type=float, default=7500.)
+    p.add_argument("--demographic-mode", choices=("census", "legacy_uniform"), default="census")
+    p.add_argument("--group-income-means", type=float, nargs=4, default=(5000.,4000.,6000.,4500.), metavar=("A","B","C","D"),
+                   help="Monthly synthetic group means; used with census demographics")
+    p.add_argument("--landlord-cash", type=float, default=0.)
+    p.add_argument("--min-quality", type=float, default=3., help="Minimum starting quality (default: 3)")
+    p.add_argument("--max-quality", type=float, default=7., help="Maximum starting quality (default: 7)")
+    p.add_argument("--operating-cost", type=float, default=200.,
+                   help="Base monthly maintenance, before quality scaling and inflation (default: 200)")
+    p.add_argument("--initial-rent-mode", choices=("maintenance_multiple", "reference"), default="maintenance_multiple")
+    p.add_argument("--initial-rent-maintenance-multiplier", type=float, default=5.,
+                   help="Initial asking rent / quality-scaled base maintenance (default: 5)")
+    p.add_argument("--maintenance-model", choices=("affine", "linear"), default="affine")
+    p.add_argument("--maintenance-quality-sensitivity", type=float, default=1.)
+    return p
+
+
+if __name__ == "__main__":
+    parser = make_parser()
+    args = parser.parse_args()
+    try:
+        generate(args)
+    except ValueError as exc:
+        parser.error(str(exc))
