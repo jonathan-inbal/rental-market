@@ -16,8 +16,8 @@ from functools import partial
 from .initialization import apply_stabilization_to_opening_city, load_city
 from .demographics import age_band, draw_tenants, census_spec, GROUPS
 from .maintenance import quality_factor, cost_at_quality, cost_with_inflated_base, review_rent_surcharges
-from .social_preferences import coethnic_share, coethnic_bonus, neighborhood_coethnic_share
-from .attachment import attachment_bonus, forecast_attachment
+from .social_preferences import coethnic_share, coethnic_bonus, neighborhood_coethnic_bonus
+from .attachment import attachment_bonus, forecast_attachment, neighborhood_attachment_bonus
 from .market import market_snapshot, apartment_market_rent, withdrawal_market_support
 from .renovations import (renovation_options, renovation_reference_rents,
                           initialize_renovation_timing, renovation_eligible_month,
@@ -69,7 +69,13 @@ class Simulation:
         self.transactions = Transactions(self.city, self.policy, self.emit, config.economy.monthly_discount_rate, config.economy.buyout_payout_months,
                                          withdrawal_rule=config.pricing.withdrawal_rule, consumption=self.rules.consumption,
                                          vacancy_floor_months=config.pricing.vacancy_floor_months,
-                                         vacancy_deadline_months=config.pricing.vacancy_deadline_months, renovation_tenancy=config.economy.renovation_tenancy)
+                                         vacancy_deadline_months=config.pricing.vacancy_deadline_months,
+                                         renovation_tenancy=config.economy.renovation_tenancy,
+                                         renovation_notice_required=config.economy.renewal_timing == "notice_and_expiry")
+        for lease in self.city.leases.values():
+            tenant = self.city.tenants[lease.tenant_id]
+            if tenant.neighborhood_start_month is None:
+                tenant.neighborhood_start_month = lease.start_month
         self._initialize_tenant_ages()
         self._initialize_demography()
         templates = self.city.immigration_templates
@@ -418,31 +424,42 @@ class Simulation:
             self.emit("renovation_completed", apartment_id=a.id, old_quality=old,
                       quality=a.quality, operating_cost=a.operating_cost)
 
-    def _start_renovations(self):
+    def _start_renovations(self, *, opening_notices_only=False):
         if not self.config.economy.renovation_enabled:
             return
         economy = self.config.economy
+        for aid, notice in list(self.city.renovation_notices.items()):
+            if notice.start_month == self.city.month:
+                self.transactions.start_renovation(aid, notice.gain, notice.cost, notice.duration,
+                                                   economy.renovation_cooldown_months)
+        advance = economy.renewal_timing == "notice_and_expiry"
         owner_evidence = economy.renovation_evidence == "owner_comparables"
         references = self.project_pricing if owner_evidence else None
         if not (self.appraisal or owner_evidence):
             references = renovation_reference_rents(self.city, economy)
         snapshot = market_snapshot(self.city, self.config.pricing) if owner_evidence else None
         candidates = [(option, a.id) for a in self.city.apartments.values()
+                      if not opening_notices_only or a.id in self.city.leases
                       for option in renovation_options(self.city, a, economy, self.policy, references, appraisal=self.appraisal,
                           stays_withdrawn=owner_evidence and a.withdrawn and self._reentry_evidence(a, snapshot)[1] <= self._reentry_threshold(a),
-                          renewal_quote=self._renewal_quote(a, snapshot, at_expiry=True) if owner_evidence and
-                          a.id in self.city.leases and a.next_review_month <= self.city.month else None)]
+                          renewal_quote=self._renewal_quote(a, snapshot, at_expiry=not advance) if owner_evidence and
+                          a.id in self.city.leases and a.next_review_month <= self.city.month + int(advance) else None)]
         # With several units per owner, fund the most lucrative affordable projects
         # first. Never borrow from this month's not-yet-received rent or escrow.
         candidates.sort(key=lambda item: (-item[0].net_present_value, -item[0].monthly_gain,
                                           item[1], item[0].cost))
         for option, aid in candidates:
             a = self.city.apartments[aid]
-            if a.renovation_end_month is not None or self.city.landlords[a.owner_id].cash < option.cost:
+            if a.renovation_end_month is not None or aid in self.city.renovation_notices or self.city.landlords[a.owner_id].cash < option.cost:
                 continue
-            self.transactions.start_renovation(aid, option.gain, option.cost, option.duration,
-                                              self.config.economy.renovation_cooldown_months)
-            self.emit("renovation_valued", apartment_id=aid, **asdict(option))
+            if advance and aid in self.city.leases:
+                self.transactions.announce_renovation(aid, option.gain, option.cost, option.duration,
+                                                      economy.renovation_cooldown_months)
+                self.emit("renovation_valued", apartment_id=aid, start_month=self.city.month+1, **asdict(option))
+            else:
+                self.transactions.start_renovation(aid, option.gain, option.cost, option.duration,
+                                                   economy.renovation_cooldown_months)
+                self.emit("renovation_valued", apartment_id=aid, **asdict(option))
 
     def _immigration(self):
         city = self.city
@@ -628,7 +645,7 @@ class Simulation:
                 scores+=weight*np.array([attributes_by_neighborhood[nid].get(key,0) for nid in neighborhoods])
         e=self.config.economy
         social_by_neighborhood = {
-            nid: tenant.coethnic_preference * neighborhood_coethnic_share(self.city, tenant, nid, e)
+            nid: neighborhood_coethnic_bonus(self.city, tenant, nid, e)
             for nid in attributes_by_neighborhood
         }
         scores+=np.array([social_by_neighborhood[nid] for nid in neighborhoods])
@@ -1166,10 +1183,12 @@ class Simulation:
 
     def _renewal_quote(self, apartment, snapshot, *, at_expiry=False, audit=None):
         lease = self.city.leases.get(apartment.id)
+        if at_expiry and lease is not None and lease.renewal_notice_month is not None:
+            return float("inf") if lease.offered_renewal_rent is None else lease.offered_renewal_rent
         month = self.city.month if at_expiry else self.city.month + 1
         ceiling = self.policy.maximum_legal_rent(apartment, month, new_lease=False)
         if self.appraisal:
-            decision = self.appraisal.renewal(apartment)
+            decision = self.appraisal.renewal(apartment,effective_month=month)
             ev = self.appraisal.forecast(apartment).evidence
             if audit is not None:
                 audit.update(current_rent=lease.rent,legal_ceiling=ceiling,operating_cost=apartment.operating_cost,
@@ -1178,7 +1197,7 @@ class Simulation:
                              expected_expenses_pv=decision.expenses,expected_profit_pv=decision.net,
                              valuation_months=decision.valuation_months or self.config.pricing.opening_horizon_months)
                 if decision.planning_wait is not None:
-                    f=self.appraisal.forecast(apartment)
+                    f=self.appraisal.forecast(apartment,rent_month=month)
                     mean,count,source=f.cap_reference
                     audit.update(expected_vacant_months=decision.planning_wait,occupied_reference_rent=mean,
                                  occupied_comparable_count=count,occupied_reference_source=source,
@@ -1197,11 +1216,35 @@ class Simulation:
         quote = self._cost_covering_quote(apartment, proposed, ceiling, cost, market_estimate=support)
         return float("inf") if quote is None else quote
 
+    def _renewal_notices(self, snapshot, moved):
+        city = self.city
+        notices = {}
+        committed = city.committed_tenants()
+        for uid, lease in city.leases.items():
+            if (lease.next_review_month != city.month + 1 or lease.renewal_notice_month is not None
+                    or lease.tenant_id in moved or lease.tenant_id in committed):
+                continue
+            if uid in city.renovation_notices:
+                notices[lease.tenant_id] = float("inf")
+                continue
+            audit = {}
+            rent = self._renewal_quote(city.apartments[uid], snapshot, audit=audit)
+            lease.renewal_notice_month = city.month
+            lease.offered_renewal_rent = rent if math.isfinite(rent) else None
+            notices[lease.tenant_id] = rent
+            self.emit("renewal_offered", tenant_id=lease.tenant_id, apartment_id=uid, rent=rent,
+                      effective_month=lease.next_review_month, **audit)
+        return notices
+
     def _expiry_offers(self, snapshot, moved):
         city = self.city
         quotes = {}
         for unit_id, lease in city.leases.items():
             if lease.next_review_month <= city.month and lease.tenant_id not in moved:
+                if lease.renewal_notice_month is not None:
+                    rent = lease.offered_renewal_rent
+                    quotes[lease.tenant_id] = float("inf") if rent is None else rent
+                    continue
                 audit = {}
                 rent = self._renewal_quote(city.apartments[unit_id], snapshot, at_expiry=True, audit=audit)
                 quotes[lease.tenant_id] = rent
@@ -1249,15 +1292,16 @@ class Simulation:
                       valuation_months=e.buyout_landlord_months, payout_months=e.buyout_payout_months, **audit)
         return offers
 
-    def _ordinary_choices(self, moved, offers=None, snapshot=None, renewal_quotes=None):
+    def _ordinary_choices(self, moved, offers=None, snapshot=None, renewal_quotes=None, *, notices=None):
         """One randomized queue for buyout recipients, reviews, entrants and distress."""
         city, e = self.city, self.config.economy
         offers = offers or {}
+        notices = notices or {}
         snapshot = market_snapshot(city, self.config.pricing) if snapshot is None else snapshot
         committed = city.committed_tenants()
         eligible = []
         for tenant in city.tenants.values():
-            if city.month == 0 and tenant.status != "prospect":
+            if city.month == 0 and tenant.status != "prospect" and tenant.id not in notices:
                 continue  # Initial matches do not search a second time during clearing.
             if tenant.id in committed or tenant.id in moved:
                 continue
@@ -1267,10 +1311,14 @@ class Simulation:
                 tenant, self.current_rent(tenant)) <= 0
             review = resident and (city.apartments[tenant.apartment_id].next_review_month == city.month + 1
                                    if renewal_quotes is None else tenant.id in renewal_quotes)
-            if entrant or cannot_pay or review or tenant.id in offers or tenant.id in city.displaced_sources:
+            if entrant or cannot_pay or review or tenant.id in notices or tenant.id in offers or tenant.id in city.displaced_sources:
                 eligible.append(tenant.id)
         order = [str(tid) for tid in self.order_rng.permutation(sorted(eligible))]
-        self.emit("search_pool", tenant_ids=order, buyout_tenant_ids=sorted(offers))
+        stages = {}
+        if e.renewal_timing == "notice_and_expiry":
+            stages = dict(notice_tenant_ids=[tid for tid in order if tid in notices],
+                          expiry_tenant_ids=[tid for tid in order if tid in (renewal_quotes or {}) or tid in city.displaced_sources])
+        self.emit("search_pool", tenant_ids=order, buyout_tenant_ids=sorted(offers), **stages)
         for tid in order:
             tenant = city.tenants[tid]
             displaced = tid in city.displaced_sources
@@ -1303,9 +1351,12 @@ class Simulation:
                 renewal = renewal_quotes[tid]
             elif immediate:
                 renewal = self.current_rent(tenant)
+            elif tid in notices:
+                renewal = notices[tid]
             else:
                 renewal = self._renewal_quote(city.apartments[tenant.apartment_id], snapshot)
-            stay = float("-inf") if displaced or (city.month == 0 and entrant) else choice_value(tenant.apartment_id, renewal)
+            stay = (float("-inf") if displaced or not math.isfinite(renewal) or (city.month == 0 and entrant)
+                    else choice_value(tenant.apartment_id, renewal))
             nonrenewal = (expiring or not immediate) and not math.isfinite(renewal)
             context = DecisionContext(city, tenant.id, tenant.apartment_id)
             available = city.available()
@@ -1313,6 +1364,21 @@ class Simulation:
                 a.asking_rent <= min(a.operating_cost, self.policy.maximum_legal_rent(a, 0, new_lease=True)) + 1e-10
                 for a in available)
             visible = self._visible_units(tenant, available, self.search_rng, complete_legacy_search=at_initial_floor)
+            notice_search = e.notice_search_rule == "rent_margin_recall" and tid in notices and not immediate
+            recalled = []
+            if notice_search:
+                tenant.notice_listings = {unit.id: unit.listing_start_month for unit in visible}
+            elif tenant.notice_listings is not None and (expiring or displaced):
+                fresh_ids = {unit.id for unit in visible}
+                memory = tenant.notice_listings
+                # A turnover, reentry or completed renovation gives a unit a new
+                # availability date. Opening vacancies can acquire their first
+                # listing clock between month-zero notice and month-one expiry.
+                recalled = [unit for unit in available if unit.id in memory and unit.id not in fresh_ids
+                            and unit.available_from < city.month
+                            and (memory[unit.id] is None or memory[unit.id] == unit.listing_start_month)]
+                visible = [*visible, *recalled]
+                tenant.notice_listings = None
             options = []
             for a in visible:
                 rent = a.asking_rent
@@ -1327,7 +1393,7 @@ class Simulation:
             if not entrant:
                 options.append((None, self.outside_rent))
 
-            def best_choice(transfer):
+            def scored_choices(transfer):
                 valuation = self.rules.valuation if buyout_forecast is None else buyout_forecast
                 if len(visible) >= 64 and type(valuation) is FrozenForecast and valuation.can_prepare(tenant):
                     prepared = prepared_forecasts.get(False)
@@ -1340,8 +1406,13 @@ class Simulation:
                 choices = [(float(value),
                             aid if aid is not None else "\uffff", aid, rent)
                            for value, (aid, rent) in zip(values, options)]
-                finite = [choice for choice in choices if math.isfinite(choice[0])]
-                return min(finite, key=lambda x: (-x[0], x[1])) if finite else None
+                return [choice for choice in choices if math.isfinite(choice[0])]
+
+            def choice_order(choice):
+                return -choice[0], choice[1]
+
+            def best_choice(transfer):
+                return min(scored_choices(transfer), key=choice_order, default=None)
 
             if bid > 0 and e.buyout_no_deal == "ordinary_choice":
                 negotiation_forecast = buyout_forecast
@@ -1360,12 +1431,31 @@ class Simulation:
                     prepared_forecasts.clear()
                     other = best_choice(0)
                     stay = max(stay, other[0]) if other else stay
-            best = best_choice(bid)
+            if notice_search:
+                ranked = sorted(scored_choices(0), key=choice_order)
+                best = ranked[0] if ranked else None
+            else:
+                best = best_choice(bid)
             self.emit("tenant_choice", tenant_id=tenant.id, stay_value=stay,
                       visible_apartments=[a.id for a in visible], offered_payment=bid,
                       decision_start_month=start,
                       best_destination_id=best[2] if best else None,
-                      best_value=best[0] if best else None)
+                      best_value=best[0] if best else None,
+                      **({"added_from_recall": [a.id for a in recalled]} if recalled else {}))
+            if notice_search:
+                # Compare the favorite under a hypothetical higher rent with
+                # every alternative at its actual price, including the renewal.
+                runner_up = max(stay, ranked[1][0] if len(ranked) > 1 else -math.inf)
+                can_book = best is not None and best[2] is not None and best[0] > stay + e.utility_tolerance
+                margin_value = None
+                if can_book and math.isfinite(runner_up):
+                    margin_value = choice_value(best[2], best[3] + e.notice_rent_margin)
+                    can_book = margin_value > runner_up + e.utility_tolerance
+                self.emit("notice_search_decided", tenant_id=tid, reserve=can_book,
+                          favorite_id=best[2] if best else None, runner_up_value=runner_up,
+                          rent_margin=e.notice_rent_margin, value_at_margin=margin_value)
+                if not can_book:
+                    continue
             if bid > 0 and best and best[0] > stay + e.utility_tolerance:
                 _, _, destination, rent = best
                 value_of_payment = lambda payment: choice_value(destination, rent, payment)
@@ -1402,12 +1492,15 @@ class Simulation:
                 best = best_choice(0)
             if best and best[0] > stay + e.utility_tolerance:
                 _, _, destination, rent = best
+                if tid in notices and not immediate and destination is None:
+                    # The suburban option is available again at expiry. Keep the second search.
+                    continue
                 if immediate:
                     reason = (f"{displacement_kind}_exit" if destination is None else f"{displacement_kind}_move") if displaced else (
                         "entry" if entrant else
                         ("nonrenewal_exit" if destination is None else "nonrenewal_move") if nonrenewal else
                         ("forced_exit" if destination is None else "forced_move") if cannot_pay else "voluntary")
-                    if city.month == 0:
+                    if city.month == 0 and entrant:
                         self.transactions.start_initial_lease(
                             tenant.id, destination, rent, int(self.initialization_rng.integers(1, 13)))
                     else:
@@ -1475,11 +1568,14 @@ class Simulation:
             lease=city.leases.get(tenant.apartment_id)
             tenure=city.month-lease.start_month if lease is not None else 0
             attachment=attachment_bonus(tenant,tenure,city.month,e)
+            neighborhood_tenure = city.month-tenant.neighborhood_start_month if tenant.neighborhood_start_month is not None else 0
+            neighborhood_attachment = neighborhood_attachment_bonus(tenant, neighborhood_tenure, city.month, e)
             social = coethnic_bonus(city,tenant,tenant.apartment_id,e)
-            utility = evaluate_utility(self.rules.utility, tenant, consumption, quality, attributes, tenant.income_at(city.month))-penalty+attachment+social
+            utility = evaluate_utility(self.rules.utility, tenant, consumption, quality, attributes, tenant.income_at(city.month))-penalty+attachment+neighborhood_attachment+social
             if consumption <= 0 or not math.isfinite(utility):
                 raise RuntimeError(f"Infeasible realized consumption for {tenant.id}")
-            flows[tenant.id] = dict(consumption=consumption, utility=utility, utility_consumption=consumption, commute_utility_penalty=penalty, attachment_utility_bonus=attachment, coethnic_utility_bonus=social)
+            flows[tenant.id] = dict(consumption=consumption, utility=utility, utility_consumption=consumption, commute_utility_penalty=penalty, attachment_utility_bonus=attachment,
+                                    neighborhood_attachment_utility_bonus=neighborhood_attachment, coethnic_utility_bonus=social)
             if tenant.apartment_id:
                 if self.store and e.surplus_utility_reference == "suburbs":
                     suburbs_utility, suburbs_spending = self._monthly_suburbs_utility(tenant)
@@ -1610,6 +1706,8 @@ class Simulation:
                     work_neighborhood_id=tenant.work_neighborhood_id,
                     tenure_months=month-city.leases[tenant.apartment_id].start_month if tenant.apartment_id in city.leases else None,
                     attachment_utility_bonus=flow.get("attachment_utility_bonus",0.0),
+                    neighborhood_tenure_months=month-tenant.neighborhood_start_month if tenant.neighborhood_start_month is not None else None,
+                    neighborhood_attachment_utility_bonus=flow.get("neighborhood_attachment_utility_bonus",0.0),
                     commute_minutes=commute_minutes(city,tenant,tenant.apartment_id),
                     commute_utility_penalty=commute_penalty(city,tenant,tenant.apartment_id,tenant.income_at(month),self.config.economy),
                     utility_consumption=flow.get("utility_consumption"),
@@ -1631,6 +1729,15 @@ class Simulation:
 
     def step(self):
         city = self.city
+        notice_mode = self.config.economy.renewal_timing == "notice_and_expiry"
+        if notice_mode and city.month == 0:
+            # Shared initialization has finalized households and policy coverage.
+            self._start_renovations(opening_notices_only=True)
+            opening = market_snapshot(city, self.config.pricing)
+            notices = self._renewal_notices(opening, set())
+            if notices:
+                self._ordinary_choices(set(city.tenants) - notices.keys(), snapshot=opening,
+                                       renewal_quotes={}, notices=notices)
         city.month += 1
         if self.appraisal:
             self.appraisal.begin_month()
@@ -1656,7 +1763,7 @@ class Simulation:
         self._start_renovations()
         if self.appraisal:
             self.appraisal.refresh_occupied()
-        at_expiry = self.config.economy.renewal_timing == "expiry"
+        at_expiry = notice_mode or self.config.economy.renewal_timing == "expiry"
         if not at_expiry:
             self._reviews()
         snapshot = market_snapshot(city, self.config.pricing)
@@ -1664,9 +1771,10 @@ class Simulation:
         self._activate_reserve(snapshot)
         self._price_vacancies(snapshot)
         renewals = self._expiry_offers(snapshot, moved) if at_expiry else None
+        notices = self._renewal_notices(snapshot, moved) if notice_mode else None
         self._update_suburbs_rent()
         offers = self._buyouts(snapshot, moved, renewals)
-        self._ordinary_choices(moved, offers, snapshot, renewals)
+        self._ordinary_choices(moved, offers, snapshot, renewals, notices=notices)
         if city.displaced_sources:
             raise RuntimeError("Households displaced by withdrawal must be processed in the same month")
         self._archive_departures()

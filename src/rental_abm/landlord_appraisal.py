@@ -55,11 +55,11 @@ class LandlordAppraisal:
         self.renewals.clear()
         self.entries.clear()
 
-    def forecast(self, unit, quality=None, delay=0):
+    def forecast(self, unit, quality=None, delay=0, *, rent_month=None):
         if self.decision_month != self.city.month:
             self.begin_month()
         q = unit.quality if quality is None else quality
-        ceiling = self.policy.maximum_legal_rent(unit,self.city.month+delay,new_lease=True)
+        ceiling = self.policy.maximum_legal_rent(unit,self.city.month+delay if rent_month is None else rent_month,new_lease=True)
         lease=self.city.leases.get(unit.id)
         key = (unit.id,q,ceiling,unit.operating_cost,unit.maintenance_rent_surcharge,
                unit.last_rent,delay,lease.start_month if lease else None)
@@ -101,19 +101,23 @@ class LandlordAppraisal:
         f = self.forecast(unit)
         return f.opening(f.floor,None,rent=rent,age=age)
 
-    def renewal(self,unit,horizon=None):
-        f = self.forecast(unit)
+    def renewal(self,unit,horizon=None,*,effective_month=None):
+        f = self.forecast(unit,rent_month=effective_month)
         h = self.pricing.opening_horizon_months
         target = horizon if f.variable_horizon else (h if horizon is None else horizon)
-        key = unit.id,target
+        lease = self.city.leases[unit.id]
+        promised = lease.offered_renewal_rent if lease.next_review_month <= self.city.month else None
+        key = unit.id,target,effective_month,promised
         if key not in self.renewals:
-            old = self.city.leases[unit.id].rent
-            cap = self.policy.maximum_legal_rent(unit,self.city.month,new_lease=False)
+            old = lease.rent
+            cap = self.policy.maximum_legal_rent(unit,self.city.month if effective_month is None else effective_month,new_lease=False)
             cap = f.renewal_ceiling(old,cap)
             if target is None:
-                self.renewals[key] = f.planned_renewal(old,cap,f.floor)
+                self.renewals[key] = f.planned_renewal(old,cap,f.floor,offered=promised)
             else:
-                offer = None if not f.variable_horizon and h == target else self.renewal(unit).rent
+                offer = promised
+                if offer is None and (f.variable_horizon or h != target):
+                    offer = self.renewal(unit,effective_month=effective_month).rent
                 self.renewals[key] = f.renewal(old,cap,f.floor,target,offered=offer)
         return self.renewals[key]
 
@@ -156,14 +160,14 @@ class LandlordAppraisal:
         quote = min(f.quote_ceiling,max(f.floor,unit.asking_rent*(1-self.pricing.vacancy_discount_rate)**elapsed))
         return quote,age,max(1,hold-age)
 
-    def projects(self,unit):
+    def projects(self,unit,*,notice=0):
         e = self.economy
         h = e.renovation_horizon_months
         cash = self.city.landlords[unit.owner_id].cash
         feasible = [(gain,multiple*unit.last_rent,duration) for gain,multiple,duration in
                     zip(e.renovation_quality_gains,e.renovation_rent_multipliers,e.renovation_durations,strict=True)
                     if multiple*unit.last_rent <= cash and (e.maximum_quality is None or unit.quality+gain <= e.maximum_quality)
-                    and duration < h]
+                    and duration + notice < h]
         if not feasible:
             return []
         f = self.forecast(unit)
@@ -179,8 +183,10 @@ class LandlordAppraisal:
             base_wait = 0.
         elif unit.id in self.city.leases:
             def baseline(period):
-                return self.renewal(unit,period).net
-            base_wait = self.renewal(unit,h).wait
+                # Notice-month rent and maintenance are common to both alternatives.
+                value = self.renewal(unit,period-notice,effective_month=self.city.month+notice)
+                return f.v**notice * value.net
+            base_wait = self.renewal(unit,h-notice,effective_month=self.city.month+notice).wait
         elif not unit.withdrawn and unit.available_from > self.city.month:
             release_in = unit.available_from-self.city.month
             def baseline(period):
@@ -194,7 +200,8 @@ class LandlordAppraisal:
         base = baseline(h)
         a = annuity(h,f.v)
         options = []
-        for gain,cost,delay in feasible:
+        for gain,cost,duration in feasible:
+            delay = duration + notice
             handover_quality = unit.quality
             if e.degradation_enabled:
                 wear_age = self.city.month-wear_clock_origin(unit)
@@ -203,13 +210,14 @@ class LandlordAppraisal:
             target = self.forecast(unit,handover_quality+gain,delay)
             rental = target.opening(target.floor,h,delay=delay)
             improvement = rental.net-base
-            if improvement <= cost:
+            discounted_cost = cost * f.v**notice
+            if improvement <= discounted_cost:
                 continue
             missed = baseline(delay)
             failure,signed,conditional_wait = target.lease_outcomes(rental)
-            options.append(RenovationOption(gain,delay,cost,signed,
+            options.append(RenovationOption(gain,duration,cost,signed,
                            target.costs.fixed+target.costs.reassessed,base/a,improvement/a,
-                           improvement+missed,missed,improvement-cost,conditional_wait,base_wait,
+                           improvement+missed,missed,improvement-discounted_cost,conditional_wait,base_wait,
                            baseline_operating_pv=base,project_operating_pv=rental.net,valuation_months=h,
                            project_opening_quote=rental.rent,probability_unlet_at_pricing_cutoff=failure))
         return options

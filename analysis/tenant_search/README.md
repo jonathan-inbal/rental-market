@@ -1,0 +1,24 @@
+# Tenant search and neighborhood attachment diagnostic
+
+This diagnostic uses the free-market 900-unit listing-price pilot (seed 95843, 7% annual potential immigration). It samples 24 notice months from 241 through 356 in five-month steps, covering each of the twelve renewal-month phases twice. It restores the nearest earlier checkpoint, advances the historical expiry-only rule to the preceding month, and verifies the identity, apartment and rent of every incumbent against the saved rent roll. Each date starts a separate two-month experiment with the production notice-and-expiry timing. Incumbents already due on the first date use the production fallback for an outstanding lease with no stored offer. The observations cover short-run decisions in a mature city with that inherited history.
+
+## Reproduction
+
+From the project root, supply the local pilot directory produced by the listing-price experiment. The first command writes a new timestamped folder under `save`; pass that folder to the second command.
+
+```sh
+OPENBLAS_NUM_THREADS=1 PYTHONHASHSEED=0 .venv/bin/python analysis/tenant_search/diagnose.py save/listing_price_pilot_20261207T020154_431177Z --workers 4
+.venv/bin/python analysis/tenant_search/summarize.py SAVE_DIRECTORY
+```
+
+## Waiting and recall
+
+Every incumbent who reserves at notice in the control gets an individual branch in which their first reservation is suppressed. The same household sees the same first offers. Other households may take the released listing. Both months share the pilot's standard-size information samples with identity-specific random priorities across arms. At the household's actual expiry turn the diagnostic scores its guaranteed renewal if available, the suburbs, and the union of the new draw and the still-listed first-round units. A remembered unit must have the same listing spell and remain bookable at that turn. Its live ask applies. A second score on the fresh draw alone measures the value of recall. Recall is evaluated for the focal household on this menu. Other households follow the existing production search rule. Tenants who already wait under that rule are reported separately. The diagnostics also track missing final searches and failed control bookings.
+
+The waiting outcome compares the best expiry option with the value of the first reservation at its locked rent, both under the same expiry conditions and for the same 36-month occupancy horizon. It includes the current forecast of moving expense, attachment, and retirement. The monthly utility difference divides discounted utility by the 36-month annuity factor. The signed rent equivalent is locked rent minus the rent on that apartment that would equate the two utilities. A positive value means waiting was better. Monetary equivalents outside feasible nonnegative rents are left missing. Before expiry, the **cushion** is the extra monthly rent the household could pay on its notice favorite before it became indifferent to the best renewal or suburban fallback. This uses information available at notice. The threshold table evaluates illustrative cutoffs one household at a time, assigning zero change to households that book immediately. It excludes any direct time or hassle cost of search. Differences smaller than 0.0000001 annuitized utility are treated as ties in the summaries.
+
+## Attachment
+
+All attachment variants use the identical notice listings, rents, household, and public choice order. The original home's maximum flow bonus is 0.50. For a place with uninterrupted tenure T months, the shape is the existing age factor times (1 − exp(−T/60)). Apartment and neighborhood use separate clocks. A move inside the same neighborhood carries neighborhood tenure forward. A move to another neighborhood or the suburbs starts fresh. A return after living elsewhere starts at zero. New destinations, including the suburbs, accrue from zero over the common comparison horizon. Historical neighborhood tenure comes from the full resident history including month zero. Home tenure comes from the signed lease. The score comparisons include both the loss of accumulated tenure and the build-up at the destination. Affordability uses the original income and rent budget.
+
+The attachment table reports preferred alternatives at notice, including households that provisionally prefer to renew or choose the suburbs. Only city bookings bind at notice in the baseline. The dollar calibration estimates how much additional monthly rent on an incumbent's current home would offset the continuity benefit of neighborhood weight 0.25 alone, compared with establishing fresh neighborhood attachment. It holds the home, its tenure, and other tastes fixed. The diagnostic does not estimate realized turnover, price changes, accepted buyout transfers, or long-run equilibrium effects under a new rule. Multiple notices may belong to the same household.

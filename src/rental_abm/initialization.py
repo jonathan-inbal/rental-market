@@ -6,7 +6,7 @@ import math
 from functools import partial
 from .decisions.utility import income_budget
 from .entities import (Tenant, Landlord, Apartment, Neighborhood, Lease, City,
-                       BuyoutIncomeStream, PendingBuyout, PendingMove, RentalRecord, OutsideBenchmark, PostedRent)
+                       BuyoutIncomeStream, PendingBuyout, PendingMove, RenovationNotice, RentalRecord, OutsideBenchmark, PostedRent)
 from .maintenance import quality_factor
 
 INPUT_FILES = ("tenants.csv", "landlords.csv", "apartments.csv", "neighborhoods.csv")
@@ -200,6 +200,7 @@ def load_initial_state(path):
         apartments={k: Apartment(**v) for k, v in raw["apartments"].items()},
         reserve_apartments={k: Apartment(**v) for k, v in raw.get("reserve_apartments", {}).items()},
         neighborhoods={k: Neighborhood(**v) for k, v in raw["neighborhoods"].items()},
+        renovation_notices={k: RenovationNotice(**v) for k, v in raw.get("renovation_notices", {}).items()},
         leases={k: Lease(**v) for k, v in raw["leases"].items()},
         pending=[PendingBuyout(**v) for v in raw["pending"]],
         pending_moves=[PendingMove(**v) for v in raw.get("pending_moves", [])],

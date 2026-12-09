@@ -6,6 +6,7 @@ They are diagnostic counterfactuals, not a replay of observed search decisions.
 from pathlib import Path
 import argparse
 import ast
+import sys
 import json
 import math
 import numpy as np
@@ -14,7 +15,10 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-TERMS=['spending','quality','neighborhood','commute','affinity','attachment','coethnic']
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from rental_abm.social_preferences import composition_score
+
+TERMS=['spending','quality','neighborhood','commute','affinity','attachment','neighborhood_attachment','coethnic']
 
 
 def audit(run, output=None, sample_size=200):
@@ -48,11 +52,12 @@ def audit(run, output=None, sample_size=200):
     resident['neighborhood'] = resident.theta_d*scale*np.maximum(0,resident.desirability-resident.month.map(dfloor))
     resident['commute']=-resident.commute_utility_penalty
     resident['attachment']=resident['attachment_utility_bonus'].fillna(0) if 'attachment_utility_bonus' in resident else 0.0
+    resident['neighborhood_attachment'] = resident.get('neighborhood_attachment_utility_bonus', 0.)
     resident['coethnic']=resident['coethnic_utility_bonus'].fillna(0) if 'coethnic_utility_bonus' in resident else 0.0
-    error=np.abs(resident.spending+resident.quality_term+resident.neighborhood+resident.commute+resident.attachment+resident.coethnic-resident.utility).max()
+    error=np.abs(resident.spending+resident.quality_term+resident.neighborhood+resident.commute+resident.attachment+resident.neighborhood_attachment+resident.coethnic-resident.utility).max()
     if error>1e-9:raise AssertionError(f'Utility reconstruction mismatch: {error}')
     levels=[]
-    for term,column in [('spending','spending'),('quality','quality_term'),('neighborhood','neighborhood'),('commute','commute'),('affinity','suburbs_affinity'),('attachment','attachment'),('coethnic','coethnic')]:
+    for term,column in [('spending','spending'),('quality','quality_term'),('neighborhood','neighborhood'),('commute','commute'),('affinity','suburbs_affinity'),('attachment','attachment'),('neighborhood_attachment','neighborhood_attachment'),('coethnic','coethnic')]:
         values=resident[column].to_numpy()
         levels.append(dict(term=term,p10=float(np.quantile(values,.1)),median=float(np.median(values)),p90=float(np.quantile(values,.9)),median_absolute=float(np.median(np.abs(values)))))
     pd.DataFrame(levels).to_csv(out/'monthly_component_levels.csv',index=False)
@@ -101,7 +106,8 @@ def audit(run, output=None, sample_size=200):
                 -(1-t.alpha)*x/(1+x)*np.log1p(settings['commute_income_sensitivity']*relative),
                 np.array([0.]*(len(ids)-1)+[t.suburbs_affinity]),
                 np.array([getattr(t,'attachment_utility_bonus',0.)]+[0.]*(len(ids)-1)),
-                getattr(t,'coethnic_preference',0.)*np.array(shares)])
+                np.array([getattr(t, 'neighborhood_attachment_utility_bonus', 0.) if nid == home.neighborhood_id else 0. for nid in nids]),
+                getattr(t,'coethnic_preference',0.)*composition_score(np.array(shares), settings.get('coethnic_target_share', 1.0))])
             components=components[feasible];valid_ids=np.array(ids)[feasible]
             scores=components.sum(axis=1);best=int(np.argmax(scores))
             is_suburb=valid_ids=='suburbs';city=~is_suburb

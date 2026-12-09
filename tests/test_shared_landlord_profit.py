@@ -414,6 +414,26 @@ class SharedLandlordTests(unittest.TestCase):
         sim.city.landlords["L"].cash=100.
         self.assertFalse(renovation_options(sim.city,u,sim.config.economy,sim.policy,appraisal=sim.appraisal))
 
+    def test_occupied_project_discounts_from_notice_and_uses_expiry_as_start(self):
+        sim, unit = fixture()
+        unit.last_rent = 500.
+        unit.next_review_month = sim.city.month + 1
+        sim.city.leases[unit.id] = Lease("incumbent", unit.id, 500., 0, unit.next_review_month)
+        # Other current contracts supply the neighborhood cap for each target quality.
+        for q in range(5, 9):
+            add_contract(sim, f"contract_{q}", "N", q, 500.*q)
+        options = renovation_options(sim.city, unit, sim.config.economy, sim.policy, appraisal=sim.appraisal)
+        self.assertTrue(options)
+        v = 1 / (1 + sim.config.economy.monthly_discount_rate)
+        baseline = sim.appraisal.renewal(unit, 119, effective_month=unit.next_review_month)
+        for project in options:
+            self.assertEqual(project.valuation_months, 120)
+            self.assertAlmostEqual(project.baseline_operating_pv, v*baseline.net)
+            f = sim.appraisal.forecast(unit, unit.quality+project.gain, 1+project.duration)
+            self.assertAlmostEqual(project.project_operating_pv, f.opening(f.floor, 120, delay=1+project.duration).net)
+            self.assertAlmostEqual(project.net_present_value,
+                                   project.project_operating_pv - project.baseline_operating_pv - v*project.cost)
+
     def test_fixed_contract_at_zero_cap_and_conditional_signed_rent(self):
         sim,u=fixture("stabilized")
         f=sim.appraisal.forecast(u)

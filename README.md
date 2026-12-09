@@ -280,10 +280,11 @@ rental receipts versus maintenance costs.
 
 ## Shared search and buyout sequence
 
-One randomized queue serves tenants at lease expiry, current entrants, and
-residents unable to pay. At expiry the tenant compares the actual renewal quote
-with available destinations in that month. Accepted renewals are signed and
-recorded; an unaccepted vacant quote never changes the last signed rent.
+In the city presets, `renewal_timing = "notice_and_expiry"` gives an incumbent a
+private renewal quote or a funded renovation notice one month before expiry. The current lease and rent continue
+through the notice month. With `notice_search_rule = "rent_margin_recall"`, the tenant reserves a favorite if it would still beat every other visible apartment, the renewal and the suburbs at `notice_rent_margin` above its quote ($50 per month by default). A sole feasible city option qualifies at its actual rent. The reservation locks in the actual quote. At expiry, an uncommitted tenant compares the fresh information-limited sample with remembered listings that are still available, at their current prices, and the renewal and suburban options. Both cohorts share the usual randomized queue
+with entrants and households unable to pay. Buyout negotiations take place at
+expiry. The search-pool event records notice and expiry participants separately.
 
 Tenant and landlord information scores are independently drawn once from
 Uniform(0.25, 0.75). Separate `tenant_information_rule` and
@@ -576,12 +577,15 @@ cannot accept leases or reservations. They remain in the rental-stock occupancy
 denominator used in suburban pricing. Their actual routine
 maintenance charge is zero, while latent potential maintenance continues inflating.
 
-When a unit is vacant (including withdrawn) or its tenancy reaches its review/expiry
-month, its owner may choose among configured projects. Existing pending agreements
-and reserved destinations are honored first. Occupied units cannot be renovated
-mid-lease; starting renovation at expiry displaces the resident into the same-month
-shared search pool. Stabilized apartments can be renovated at expiry under this
-model, but renovation does not itself override their legal rent restrictions.
+An owner can start an eligible vacant-unit project immediately. For an occupied
+unit, the owner decides one month before lease expiry. A funded renovation
+notice gives the incumbent the construction start date and a chance to reserve a
+replacement home. The landlord sets the project cost aside on that date. The old
+lease runs through the notice month. At expiry, reserved moves execute first,
+construction starts, and the project expense is recorded once. Any resident
+still in the unit searches again that month. The `vacant_only` protection permits
+projects only after a unit is vacant. Stabilization rules still govern the rent
+after construction.
 
 Defaults under `[economy]`:
 
@@ -605,8 +609,8 @@ maximum_quality = 10.0
 
 Project cost equals its multiplier times the unit's last contracted rent, including
 its input rent if it has never been leased. Generated landlords start with zero cash by default (`--landlord-cash` can override
-this). The standard city uses the zero-cash input dataset. Cost is paid in full at the start from
-accumulated landlord cash; escrow and future rent receipts cannot fund it. Each unit qualifies
+this). The standard city uses the zero-cash input dataset. The owner must have the full cost
+available at commitment. An occupied project's reserved funds pay for construction at expiry. Each unit qualifies
 again 120 months after its previous project started. A project starting in month t
 with duration d is unavailable in months t through t+d-1 and returns in t+d. Its
 quality gain is applied on completion. A project is eligible only if its full gain
@@ -795,30 +799,17 @@ it is not empirical calibration or a guarantee of unchanged rents/population
 after month zero. Initial residents are still forced to begin in the city, while
 normal city/suburbs utility comparisons resume in month 1.
 
-### Home attachment and age
+### Apartment and neighborhood attachment
 
-Housing utility now includes a bounded home-attachment bonus:
+The standard city adds two terms to monthly utility. With age measured in years and tenure in months, the defaults are
 
-    tenure_weight = 1 - exp(-months_in_current_home / attachment_tenure_scale_months)
-    age_fraction = clip((age - attachment_age_min) / (attachment_age_max - attachment_age_min), 0, 1)
-    age_weight = attachment_young_age_factor + (1 - attachment_young_age_factor) * age_fraction
-    attachment = attachment_max_bonus * tenure_weight * age_weight
+    age_weight = 0.5 + 0.5 * clip((age - 18) / 62, 0, 1)
+    home_bonus = 0.50 * age_weight * (1 - exp(-apartment_months / 60))
+    neighborhood_bonus = 0.125 * age_weight * (1 - exp(-neighborhood_months / 60))
 
-The active baseline uses a maximum bonus of 0.5 monthly utility units, tenure scale 60 months,
-age anchors 18 and 80, and young-age factor 0.5. It is zero on arrival, increases
-smoothly with tenure and age, and never exceeds 0.5 under those settings.
-For five years of residence, the bonus is approximately 0.214 at age 40 and
-0.291 at age 70. The age and tenure curves and maximum strength are configurable;
-zero maximum disables attachment. Missing ages use the midpoint age weight.
+A renewal preserves both clocks. Moving within a neighborhood starts a new apartment clock and carries forward the neighborhood clock, including moves after displacement or a buyout. Moving across a neighborhood boundary resets both. Returning after living elsewhere starts a new spell. A suburban move also starts both clocks at zero in the forecast. Each candidate accrues its own future attachment over the decision horizon. Actual rent and spending determine affordability.
 
-Residence duration comes from the authoritative lease start month. Annual reviews
-and renewals preserve tenure; moving to another unit resets it, including moves
-within the same neighborhood. Renovation/nonrenewal displacement cannot be avoided
-by attachment and attachment never changes rent affordability. All city/suburbs
-and buyout forecasts use the same bonus: staying preserves accumulated tenure,
-while a new home starts at zero and gradually builds its own attachment during
-the forecast. Ages continue to advance during the forecast. The modifier is a
-utility bonus, not an actual expense, landlord payment or extra buyout payment.
+The maxima are `attachment_max_bonus` and `neighborhood_attachment_max_bonus`. Each component has its own `*_tenure_scale_months` and can be disabled with a zero maximum. Both use the configured attachment age anchors and young-age factor. Missing ages use the midpoint age weight.
 
 An incumbent household comparing a different city home or the suburbs treats
 the rent as higher for the first 24 forecast months. By default the monthly
@@ -838,11 +829,7 @@ preserved. Immigration templates carry initial adult ages; newcomers measure
 age from arrival. Old saved configurations disable new age filling and attachment
 unless enabled explicitly. Tenants' terminal archived records remain frozen.
 
-Tenant logs include `tenure_months` and `attachment_utility_bonus`; monthly logs
-include `mean_attachment_utility_bonus`. The utility audit reconstructs attachment
-alongside the other contributions. Month-zero price-discovery choices include
-the same future bonus for every new home, so no attachment is accumulated while
-initialization repeatedly reallocates housing without advancing time.
+Tenant histories record `tenure_months`, `neighborhood_tenure_months`, `attachment_utility_bonus` (apartment) and `neighborhood_attachment_utility_bonus`. Monthly histories record the two mean bonuses. Month-zero matching occupies no calendar time.
 
 
 ### Shared inflation, affine maintenance and coethnic utility (v0.24)
@@ -870,7 +857,7 @@ specified initial cost. Legacy saved configurations use `input_linear` scaling,
 bootstrap immigration, and disabled income indexing/social preferences unless
 those fields were explicitly saved.
 
-Monthly utility now includes `coethnic_preference * coethnic_neighbor_share`.
+Monthly utility includes `coethnic_preference * (target - abs(coethnic_neighbor_share - target))`. The default target is two-thirds.
 The coefficient mean is 0.3, with the existing 0.1 preference-noise setting.
 Shares use resident households in the destination neighborhood, exclude the
 evaluating household, and use the configured population prior for empty cells

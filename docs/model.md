@@ -29,7 +29,7 @@ whole unit (ties round up). This applies at initial matching and reconsideration
 as well as in simulated months. Initialization diagnostics still compute whether
 better options exist under full visibility.
 
-The active `shared_profit` rule uses the 24 preceding months of signed neighborhood rents, including renewals, and a start-of-month snapshot of vacancies and their latest public asks. A score determines the fraction of distinct units observed. The incumbent offer maximizes expected discounted profit subject to the current contract rent, legal cap and occupied-rent cap. The household sees the actual renewal offer at expiry. Vacancy resets apply when the relevant policy permits a newly signed lease to reset.
+The active `shared_profit` rule uses the 24 preceding months of signed neighborhood rents, including renewals, and a start-of-month snapshot of vacancies and their latest public asks. A score determines the fraction of distinct units observed. The incumbent offer maximizes expected discounted profit subject to the current contract rent, legal cap and occupied-rent cap. The household receives the renewal offer one month before expiry, with the effective date recorded on the offer. Vacancy resets apply when the relevant policy permits a newly signed lease to reset.
 
 The `funded_profit` buyout rule compares the 20-year discounted release and no-deal paths. Owner cash is checked before making an offer and again when the household reaches its place in the queue. [Evidence, feasible offers and marginal bid](landlord-profit.md)
 
@@ -352,23 +352,9 @@ zero immigration and the old fixed outside mode rather than adding mechanisms si
 
 ## Search and relocation
 
-Each decision samples up to `search_limit` currently available apartments, uniformly
-without replacement. `all` exposes all vacancies. The shared search pool contains buyout recipients, residents whose next rent review
-is next month, prospective entrants scheduled for this month, residents unable
-to pay their current rent, and households displaced by landlord nonrenewal. Other residents do not search every month. Shuffle this
-combined pool once using the seeded order RNG; buyout recipients have no priority.
-Current tenants also compare staying and exiting; prospective entrants compare
-their outside baseline with city vacancies.
-Information about a visible unit's rent/quality is exact. Tenant utilities and landlord
-values are known to the bargaining algorithm: information asymmetry is an extension.
+The standard tenant draws an information-score fraction of the available listings without replacement. At expiry the tenant can also revisit units seen at notice if they are still listed and available when their turn arrives. Each appears once at its current quote. Earlier vacancies that have since been leased, reserved or withdrawn are unavailable. A fresh draw can discover a newly listed unit, including a new vacancy at a familiar address.
 
-Choose the highest finite continuation value only when it exceeds staying by
-`utility_tolerance`. Ties between apartments use lexicographic apartment ID; the
-outside option loses ties to apartments. Ordinary relocations have no tenant
-moving-cost deduction. If income minus current rent is nonpositive, the tenant
-chooses a feasible alternative; the existing guaranteed outside option provides
-a destination if no city apartment is feasible. This is a model relocation rule,
-not a simulated legal eviction procedure.
+The shared randomized queue includes notice and expiry cohorts, prospective entrants, buyout recipients, and tenants who must move. At notice, the rent-margin rule determines whether a city choice merits immediate reservation. At expiry the tenant chooses among feasible current options at actual prices. The current lease can be renewed at its outstanding quote. A renovation notice removes the renewal option. A tenant who cannot afford either an available city option or the suburbs can be priced out. [Reservation and renewal rules](#buyouts)
 
 ## Legacy logistic market information and pricing
 
@@ -484,8 +470,9 @@ imputed value, so it measures rental-market surplus.
   unrestricted quote; their next review is 12 months after entry. Only this policy
   enables buyouts on eligible units.
 - Ineligible units follow free-market rules under all scenarios.
-- An incumbent compares the optimized renewal with visible alternatives. The landlord may offer any rent from the current contract rent through the legal cap. The vacancy floor applies once a unit is empty.
-- The designated renovation protection controls whether an occupied unit can enter construction at expiry.
+- At notice the incumbent values all visible listings, the renewal and the suburbs over the same prospective term. Under `notice_search_rule = "rent_margin_recall"`, the tenant reserves a city favorite at the posted price if it would still beat the next-best alternative at a hypothetical extra `notice_rent_margin` ($50/month by default). A tenant with only one feasible option can reserve it at the posted price. Otherwise the tenant waits. At expiry the usual information-limited fresh draw is augmented by still-available listings from the same listing spell, once each at their current asks. This combined set also applies to buyout bargaining. Final choices use actual prices. The `notice_search_decided` event records the margin test, and `tenant_choice.added_from_recall` identifies remembered listings added to a fresh draw. The historical `best_visible` rule uses two independent searches and accepts a preferred city option immediately.
+- An initial one-month lease receives notice after month-zero matching. The vacancy floor applies once a unit is empty.
+- An owner choosing an eligible occupied-unit renovation issues a funded nonrenewal notice at the same deadline. The tenant gets the same two search opportunities. The vacant-only protection keeps occupied units eligible for renewal.
 
 If a reserved destination's review date is its arrival date, honor the reserved rent
 and advance that review date; do not raise the rent immediately on arrival.
@@ -497,8 +484,8 @@ The default offers buyouts at expiry. With the ordinary-choice no-deal rule, the
 ## Monthly event order
 
 1. Freeze owners' local information. Apply stream expirations, maintenance and income updates, demographic exits, wear, completed projects, periodic assessments and arrivals.
-2. Execute outstanding commitments. Withdraw eligible vacancies after the configured number of complete rental months. Evaluate affordable renovations.
-3. Evaluate withdrawn units and reserve rights, then post available listings. Make renewal offers at expiry and update the suburban alternative.
+2. Execute reserved moves. Withdraw eligible vacancies. Start previously announced construction, then evaluate vacant projects and next month's occupied projects. Set aside the construction cost for each new notice.
+3. Evaluate withdrawn units and reserve rights, then post available listings. Send renewal notices for next month, retrieve the outstanding quotes for expiring tenants, and update the suburban alternative.
 4. Issue funded buyout offers. Shuffle the shared search pool. Each tenant compares its own alternatives at its turn.
 5. Archive departures and rejections, then settle actual rents and operating costs.
 6. Check invariants and write event, agent, and aggregate observations.
@@ -568,12 +555,15 @@ renovating rentals cannot accept leases or reservations. They remain in the
 occupancy denominator used in suburban pricing. Their actual routine
 maintenance charge is zero, while latent potential maintenance continues inflating.
 
-When a unit is vacant (including withdrawn) or its tenancy reaches its review/expiry
-month, its owner may choose among configured projects. Existing pending agreements
-and reserved destinations are honored first. Occupied units cannot be renovated
-mid-lease; starting renovation at expiry displaces the resident into the same-month
-shared search pool. Stabilized apartments can be renovated at expiry under this
-model, but renovation does not itself override their legal rent restrictions.
+An owner can start an eligible vacant-unit project immediately. For an occupied
+unit, the owner decides one month before lease expiry. A funded renovation
+notice gives the incumbent the construction start date and a chance to reserve a
+replacement home. The landlord sets the project cost aside on that date. The old
+lease runs through the notice month. At expiry, reserved moves execute first,
+construction starts, and the project expense is recorded once. Any resident
+still in the unit searches again that month. The `vacant_only` protection permits
+projects only after a unit is vacant. Stabilization rules still govern the rent
+after construction.
 
 Defaults under `[economy]`:
 
@@ -597,14 +587,14 @@ maximum_quality = 10.0
 
 Project cost equals its multiplier times the unit's last contracted rent, including
 its input rent if it has never been leased. Generated landlords start with zero cash by default (`--landlord-cash` can override
-this). The standard city uses the zero-cash input dataset. Cost is paid in full at the start from
-accumulated landlord cash; escrow and future rent receipts cannot fund it. Each unit qualifies
+this). The standard city uses the zero-cash input dataset. The owner must have the full cost
+available at commitment. An occupied project's reserved funds pay for construction at expiry. Each unit qualifies
 again 120 months after its previous project started. A project starting in month t
 with duration d is unavailable in months t through t+d-1 and returns in t+d. Its
 quality gain is applied on completion. A project is eligible only if its full gain
 fits at or below maximum_quality (default 10); gains are not clipped.
 
-Each owner values upgrading and continuing over 120 months from the decision. An upgrade costs its full construction outlay immediately and earns no rent during construction. A two-month project leaves 118 possible rental months. The alternative can receive a renewal, face vacancy or remain withdrawn. Both alternatives use the same owner forecast, cap, discount rate and assessment timing. [Incremental NPV and conditional lease-up forecasts](landlord-profit.md)
+Each owner values upgrading and continuing over 120 months from the decision. A two-month project leaves up to 118 rental months after construction for an immediately available vacant unit, or 117 for an occupied unit requiring notice. In the latter case, both alternatives earn the old rent during notice. The alternative can receive a renewal, face vacancy or remain withdrawn. Both alternatives use the same owner forecast, cap, discount rate and assessment timing. [Incremental NPV and conditional lease-up forecasts](landlord-profit.md)
 
 At initialization, each unit independently draws its first renovation-eligibility
 month uniformly from integers 1 through `renovation_cooldown_months` (1–120 by
@@ -842,30 +832,17 @@ it is not empirical calibration or a guarantee of unchanged rents/population
 after month zero. Initial residents are still forced to begin in the city, while
 normal city/suburbs utility comparisons resume in month 1.
 
-### Home attachment and age
+### Apartment and neighborhood attachment
 
-Housing utility now includes a bounded home-attachment bonus:
+The standard city adds two terms to monthly utility. With age measured in years and tenure in months, the defaults are
 
-    tenure_weight = 1 - exp(-months_in_current_home / attachment_tenure_scale_months)
-    age_fraction = clip((age - attachment_age_min) / (attachment_age_max - attachment_age_min), 0, 1)
-    age_weight = attachment_young_age_factor + (1 - attachment_young_age_factor) * age_fraction
-    attachment = attachment_max_bonus * tenure_weight * age_weight
+    age_weight = 0.5 + 0.5 * clip((age - 18) / 62, 0, 1)
+    home_bonus = 0.50 * age_weight * (1 - exp(-apartment_months / 60))
+    neighborhood_bonus = 0.125 * age_weight * (1 - exp(-neighborhood_months / 60))
 
-The active baseline uses a maximum bonus of 0.5 monthly utility units, tenure scale 60 months,
-age anchors 18 and 80, and young-age factor 0.5. It is zero on arrival, increases
-smoothly with tenure and age, and never exceeds 0.5 under those settings.
-For five years of residence, the bonus is approximately 0.214 at age 40 and
-0.291 at age 70. The age and tenure curves and maximum strength are configurable;
-zero maximum disables attachment. Missing ages use the midpoint age weight.
+A renewal preserves both clocks. Moving within a neighborhood starts a new apartment clock and carries forward the neighborhood clock, including moves after displacement or a buyout. Moving across a neighborhood boundary resets both. Returning after living elsewhere starts a new spell. A suburban move also starts both clocks at zero in the forecast. Each candidate accrues its own future attachment over the decision horizon. Actual rent and spending determine affordability.
 
-Residence duration comes from the authoritative lease start month. Annual reviews
-and renewals preserve tenure; moving to another unit resets it, including moves
-within the same neighborhood. Renovation/nonrenewal displacement cannot be avoided
-by attachment and attachment never changes rent affordability. All city/suburbs
-and buyout forecasts use the same bonus: staying preserves accumulated tenure,
-while a new home starts at zero and gradually builds its own attachment during
-the forecast. Ages continue to advance during the forecast. The modifier is a
-utility bonus, not an actual expense, landlord payment or extra buyout payment.
+The maxima are `attachment_max_bonus` and `neighborhood_attachment_max_bonus`. Each component has its own `*_tenure_scale_months` and can be disabled with a zero maximum. Both use the configured attachment age anchors and young-age factor. Missing ages use the midpoint age weight.
 
 ### Estimated moving cost
 
@@ -896,11 +873,7 @@ preserved. Immigration templates carry initial adult ages; newcomers measure
 age from arrival. Old saved configurations disable new age filling and attachment
 unless enabled explicitly. Tenants' terminal archived records remain frozen.
 
-Tenant logs include `tenure_months` and `attachment_utility_bonus`; monthly logs
-include `mean_attachment_utility_bonus`. The utility audit reconstructs attachment
-alongside the other contributions. Month-zero price-discovery choices include
-the same future bonus for every new home, so no attachment is accumulated while
-initialization repeatedly reallocates housing without advancing time.
+Tenant histories record `tenure_months`, `neighborhood_tenure_months`, `attachment_utility_bonus` (apartment) and `neighborhood_attachment_utility_bonus`. Monthly histories record the two mean bonuses. Month-zero matching occupies no calendar time.
 
 
 ### Shared inflation, affine maintenance and coethnic utility (v0.24)
@@ -928,7 +901,7 @@ specified initial cost. Legacy saved configurations use `input_linear` scaling,
 bootstrap immigration, and disabled income indexing/social preferences unless
 those fields were explicitly saved.
 
-Monthly utility now includes `coethnic_preference * coethnic_neighbor_share`.
+Monthly utility includes `coethnic_preference * (target - abs(coethnic_neighbor_share - target))`. The default target is two-thirds.
 The coefficient mean is 0.3, with the existing 0.1 preference-noise setting.
 Shares use resident households in the destination neighborhood, exclude the
 evaluating household, and use the configured population prior for empty cells

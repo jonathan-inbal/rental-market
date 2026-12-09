@@ -359,7 +359,7 @@ class RentForecast:
         self.departures[key] = result
         return result
 
-    def planned_renewal(self, old, cap, floor):
+    def planned_renewal(self, old, cap, floor, *, offered=None):
         lower = min(old,cap)
         replacement = self.opening(floor,None,delay=1)
         wait_if_rejected = 1.+replacement.planning_wait
@@ -371,6 +371,8 @@ class RentForecast:
             _,wait,months = window(rent)
             return fractional_value(lambda h:self.renewal(old,cap,floor,h,offered=rent),
                                     months,wait)
+        if offered is not None:
+            return at_rent(offered)
         if lower == cap:
             return at_rent(lower)
         # The weighted horizon changes with the offer. Check endpoints and refine

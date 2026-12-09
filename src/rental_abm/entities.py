@@ -31,13 +31,15 @@ class Tenant:
     preferences_initialized: bool = False
     work_neighborhood_id: str | None = None
 
-    coethnic_preference: float = 0.0  # Additive monthly utility per unit coethnic share.
+    coethnic_preference: float = 0.0  # Monthly utility weight on neighborhood composition.
     information_score: float | None = None
 
     retirement_month: int | None = None
     retirement_ratio: float = 1.
     demographic_exit_month: int | None = None
     priced_out_cause: str | None = None
+    neighborhood_start_month: int | None = None
+    notice_listings: dict[str, int | None] | None = None  # One notice-to-expiry search episode.
 
     @property
     def departed(self):
@@ -132,6 +134,8 @@ class Lease:
     rent: float
     start_month: int
     next_review_month: int
+    renewal_notice_month: int | None = None
+    offered_renewal_rent: float | None = None  # None with a notice means no feasible offer.
 
 
 @dataclass
@@ -168,6 +172,14 @@ class PendingBuyout:
     execute_month: int
     turnover_cost: float
     escrow: float
+
+
+@dataclass(frozen=True)
+class RenovationNotice:
+    start_month: int
+    gain: float
+    duration: int
+    cost: float
 
 
 @dataclass
@@ -229,6 +241,8 @@ class City:
     posted_rents: dict[int, dict[str, PostedRent]] = field(default_factory=dict)
     reserve_apartments: dict[str, Apartment] = field(default_factory=dict)  # Never admitted to rental stock.
 
+    renovation_notices: dict[str, RenovationNotice] = field(default_factory=dict)
+
     def physical_units(self):
         return chain(self.apartments.values(), self.reserve_apartments.values())
 
@@ -248,7 +262,7 @@ class City:
     def available(self) -> list[Apartment]:
         reserved = self.reserved_ids()
         return [a for a in self.apartments.values() if a.id not in self.leases
-                and a.on_market and a.id not in reserved and a.available_from <= self.month]
+                and a.on_market and a.id not in reserved and a.id not in self.renovation_notices and a.available_from <= self.month]
 
     def assert_invariants(self) -> None:
         assert not (set(self.tenants) & set(self.archived_tenants))
@@ -286,6 +300,9 @@ class City:
         for p in commitments:
             assert p.source_id in self.leases
             assert self.leases[p.source_id].tenant_id == p.tenant_id
+        for aid, notice in self.renovation_notices.items():
+            assert aid in self.apartments and self.apartments[aid].renovation_end_month is None
+            assert notice.start_month > self.month and notice.cost >= 0
         for p in self.pending:
             assert p.escrow >= 0
         for tid, aid in self.displaced_sources.items():

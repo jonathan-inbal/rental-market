@@ -68,7 +68,7 @@ def save_calibration(path):
     for line in event_lines(path/"events.jsonl"):
         if shared and ('"opening_net_income_pv"' in line or '"expected_profit_pv"' in line):
             event = json.loads(line)
-            if event["month"] > 0:
+            if event.get("effective_month", event["month"]) > 0:
                 offers.append(profit_offer(event))
             continue
         if not any(mark in line for mark in ('"rent_review"', '"renovation_valued"', '"lease_started"')):
@@ -80,7 +80,8 @@ def save_calibration(path):
         elif event["event"] == "renovation_valued":
             if key in projects:
                 completed.append(projects.pop(key))
-            projects[key] = dict(apartment_id=key, start_month=event["month"], completion_month=event["month"]+event["duration"],
+            start = event.get("start_month", event["month"])
+            projects[key] = dict(apartment_id=key, start_month=start, completion_month=start+event["duration"],
                                  expected_rent=event["expected_rent"], expected_wait=event.get("expected_relet_months"),
                                  achieved_rent=np.nan, actual_wait=np.nan)
         elif event["event"] == "lease_started" and key in projects:

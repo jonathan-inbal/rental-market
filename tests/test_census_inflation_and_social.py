@@ -98,6 +98,27 @@ class CensusInflationSocialTests(unittest.TestCase):
         flat=replace(s.config.economy,maintenance_quality_sensitivity=0)
         self.assertEqual(cost_at_quality(a,10,flat),a.operating_cost)
 
+    def test_social_bonus_peaks_at_two_thirds_and_tracks_the_configured_target(self):
+        s = Simulation(config('free_market', coethnic_preference_strength=.3))
+        t = s.city.tenants['T1']
+        t.demographic_group = 'A'
+        t.coethnic_preference = .3
+        area = s.city.neighborhoods[s.city.apartments[t.apartment_id].neighborhood_id]
+        s.city.coethnic_reference_locations.clear()
+        area.resident_count = 12
+        for count, bonus in [(0, 0.), (3, .075), (4, .1), (7, .175), (8, .2), (9, .175), (12, .1)]:
+            area.group_counts = {'A': count, 'B': 12 - count}
+            self.assertAlmostEqual(coethnic_bonus(s.city, t, t.apartment_id, s.config.economy), bonus)
+        options = [(a.id, 500.) for a in s.city.apartments.values()]
+        np.testing.assert_allclose(s._initial_city_scores(t, options),
+                                   [s.value(t, unit, rent) for unit, rent in options])
+        old = replace(s.config.economy, coethnic_target_share=1.)
+        self.assertEqual(coethnic_bonus(s.city, t, t.apartment_id, old), .3)
+        self.assertAlmostEqual(coethnic_bonus(s.city, t, None, s.config.economy), .075)
+        for target in (-.1, 1.1, float('nan')):
+            with self.assertRaisesRegex(ValueError, 'coethnic_target_share'):
+                replace(s.config, economy=replace(old, coethnic_target_share=target)).validate()
+
     def test_social_preference_excludes_self_changes_rankings_without_affecting_budget(self):
         s=Simulation(config('free_market',coethnic_preference_strength=.3))
         for t in s.city.tenants.values():t.demographic_group='A'

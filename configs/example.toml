@@ -9,6 +9,8 @@ data_dir = "../data/example"
 save_dir = "../save"
 
 [economy]
+neighborhood_attachment_max_bonus = 0.0 # Historical demonstration
+renewal_timing = "advance" # Historical demonstration
 renovation_horizon_months = 240 # legacy demonstration uses post-construction months
 suburbs_occupancy_base = "all_units"
 monthly_nonhousing_expenses = 0.0 # Preserve the small legacy example.

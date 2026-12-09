@@ -146,12 +146,12 @@ def logged_profit_offers(path):
         for line in events:
             if b'"opening_net_income_pv"' in line or b'"expected_profit_pv"' in line:
                 e = json.loads(line)
-                if e["month"] > 0:
+                if e.get("effective_month", e["month"]) > 0:
                     yield profit_offer(e)
 
 
 def profit_offer(event):
     opening = event["event"] == "listing_priced"
-    row = ("opening" if opening else "renewal",event["month"],event["apartment_id"],
+    row = ("opening" if opening else "renewal",event.get("effective_month", event["month"]),event["apartment_id"],
            event["opening_net_income_pv"] if opening else event["expected_profit_pv"])
     return (*row,event["valuation_months"]) if event.get("valuation_months") else row

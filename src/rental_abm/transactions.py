@@ -3,7 +3,7 @@ from dataclasses import asdict
 import math
 from .decisions.valuation import annuity_payment
 from .decisions.utility import income_budget
-from .entities import Lease, RentalRecord, BuyoutIncomeStream
+from .entities import Lease, RentalRecord, BuyoutIncomeStream, RenovationNotice
 from .renovations import renovation_eligible_month
 
 
@@ -13,8 +13,10 @@ class TransactionError(ValueError):
 
 class Transactions:
     def __init__(self, city, policy, emit, monthly_discount_rate, payout_months, *,
-                 withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24, renovation_tenancy="displace"):
+                 withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24,
+                 renovation_tenancy="displace", renovation_notice_required=False):
         self.renovation_tenancy = renovation_tenancy
+        self.renovation_notice_required = renovation_notice_required
         self.city, self.policy, self.emit = city, policy, emit
         self.monthly_discount_rate = monthly_discount_rate
         self.payout_months = payout_months
@@ -37,7 +39,7 @@ class Transactions:
             if destination_id == t.apartment_id:
                 raise TransactionError("destination is current apartment")
             a = city.apartments[destination_id]
-            if not a.on_market or destination_id in city.leases or a.available_from > city.month:
+            if not a.on_market or destination_id in city.leases or destination_id in city.renovation_notices or a.available_from > city.month:
                 raise TransactionError("destination is unavailable")
             if destination_id in city.reserved_ids() and not own_reservation:
                 raise TransactionError("destination is reserved")
@@ -53,6 +55,14 @@ class Transactions:
         city = self.city
         t = city.tenants[tenant_id]
         source = t.apartment_id
+        origin = source or city.displaced_sources.get(t.id)
+        if destination_id is None:
+            t.neighborhood_start_month = None
+        elif origin is None or city.apartments[origin].neighborhood_id != city.apartments[destination_id].neighborhood_id:
+            t.neighborhood_start_month = city.month
+        elif t.neighborhood_start_month is None:
+            t.neighborhood_start_month = city.leases[origin].start_month if origin in city.leases else city.month
+        t.notice_listings = None
         if transfer > 0:
             t.buyout_income_streams.append(BuyoutIncomeStream(
                 annuity_payment(transfer, self.payout_months, self.monthly_discount_rate),
@@ -138,6 +148,8 @@ class Transactions:
         lease = city.leases.pop(a.id, None)
         if lease:
             tenant = city.tenants[lease.tenant_id]
+            if tenant.neighborhood_start_month is None:
+                tenant.neighborhood_start_month = lease.start_month
             tenant.apartment_id = None
             tenant.status = "displaced"  # The registry requires a same-month search.
             city.displaced_sources[tenant.id] = a.id
@@ -159,6 +171,24 @@ class Transactions:
                   withdrawal_rule=self.withdrawal_rule,
                   prospective_operating_profit=proposed_rent-a.operating_cost, reason=reason)
 
+    def announce_renovation(self, apartment_id, gain, cost, duration, cooldown):
+        city = self.city
+        a = city.apartments[apartment_id]
+        lease = city.leases[apartment_id]
+        start = city.month + 1
+        owner = city.landlords[a.owner_id]
+        if (self.renovation_tenancy == "vacant_only" or lease.next_review_month != start
+                or lease.renewal_notice_month is not None or apartment_id in city.renovation_notices
+                or start < renovation_eligible_month(a, cooldown) or lease.tenant_id in city.committed_tenants()
+                or not math.isfinite(cost) or not 0 <= cost <= owner.cash
+                or not math.isfinite(gain) or gain <= 0 or type(duration) is not int or duration < 1):
+            raise TransactionError("invalid occupied renovation commitment")
+        owner.cash -= cost
+        city.renovation_notices[apartment_id] = RenovationNotice(start, gain, duration, cost)
+        self.emit("renovation_announced", apartment_id=a.id, landlord_id=owner.id, tenant_id=lease.tenant_id,
+                  start_month=start, completion_month=start+duration, quality_gain=gain, escrow=cost,
+                  cash_after=owner.cash)
+
     def start_renovation(self, apartment_id, gain, cost, duration, cooldown):
         city = self.city
         a = city.apartments[apartment_id]
@@ -174,7 +204,12 @@ class Transactions:
         eligible_from = renovation_eligible_month(a, cooldown)
         if city.month < eligible_from:
             raise TransactionError("renovation eligibility date has not been reached")
-        if not math.isfinite(cost) or cost < 0 or owner.cash < cost:
+        notice = city.renovation_notices.get(apartment_id)
+        if self.renovation_notice_required and a.id in city.leases and notice is None:
+            raise TransactionError("occupied renovation requires a funded notice before expiry")
+        if notice is not None and notice != RenovationNotice(city.month, gain, duration, cost):
+            raise TransactionError("project differs from its funded renovation notice")
+        if not math.isfinite(cost) or cost < 0 or (notice is None and owner.cash < cost):
             raise TransactionError("insufficient saved cash for renovation")
         if not math.isfinite(gain) or gain <= 0 or not isinstance(duration, int) or duration < 1:
             raise TransactionError("invalid renovation gain or duration")
@@ -182,10 +217,15 @@ class Transactions:
             raise TransactionError("pending commitments must be honored before renovation")
         # All validation precedes cash or lease mutation.
         cash_before = owner.cash
-        owner.cash -= cost
+        if notice is None:
+            owner.cash -= cost
+        else:
+            del city.renovation_notices[apartment_id]
         lease = city.leases.pop(a.id, None)
         if lease:
             tenant = city.tenants[lease.tenant_id]
+            if tenant.neighborhood_start_month is None:
+                tenant.neighborhood_start_month = lease.start_month
             tenant.apartment_id = None
             tenant.status = "displaced"
             city.displaced_sources[tenant.id] = a.id
@@ -203,6 +243,7 @@ class Transactions:
         self.emit("renovation_started", apartment_id=a.id, landlord_id=owner.id,
                   eligible_from_month=eligible_from,
                   cost=cost, cash_before=cash_before, cash_after=owner.cash,
+                  paid_from_escrow=cost if notice is not None else 0.,
                   quality_gain=gain, current_quality=a.quality,
                   completion_month=a.renovation_end_month, occupied=lease is not None,
                   tenant_id=lease.tenant_id if lease else None)
@@ -236,11 +277,16 @@ class Transactions:
         lease = city.leases[apartment_id]
         tenant = city.tenants[lease.tenant_id]
         ceiling = self.policy.maximum_legal_rent(apartment, city.month, new_lease=False)
+        if (apartment_id in city.renovation_notices or
+                (lease.renewal_notice_month is not None and rent != lease.offered_renewal_rent)):
+            raise TransactionError("renewal conflicts with the notice given to this tenant")
         if not (lease.next_review_month <= city.month and 0 <= rent <= ceiling
                 and math.isfinite(rent) and self.consumption(tenant.income_at(city.month), rent) > 0):
             raise TransactionError("renewal requires a due lease and a legal, affordable rent")
         old_rent = lease.rent
+        tenant.notice_listings = None
         lease.rent = apartment.last_rent = rent
+        lease.renewal_notice_month = lease.offered_renewal_rent = None
         lease.next_review_month = apartment.next_review_month = city.month + self.policy.review_interval
         regulated = self.policy.regulated(apartment)
         city.renewal_history.append(RentalRecord(city.month, tenant.id, apartment_id,
@@ -286,6 +332,8 @@ class Transactions:
             apartment.available_from=0
             self.emit("lease_ended",tenant_id=tenant_id,apartment_id=source,rent=lease.rent,reason="initial_city_choice_declined")
         tenant.apartment_id=None
+        tenant.neighborhood_start_month = None
+        tenant.notice_listings = None
         tenant.status="entry_rejected"
         tenant.departure_month=0
         self.emit("initial_candidate_declined",tenant_id=tenant_id,apartment_id=source,

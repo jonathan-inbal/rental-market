@@ -36,10 +36,15 @@ rules matter in addition to the TOML.
   quality adjustment to the sample mean. Vacancies list at the resulting estimate.
   Incumbents receive a 2% discount from that estimate with their contract rent
   as a floor, subject to the cost floor and legal ceiling. [Current pricing rules](model.md#active-information-lease-expiry-and-buyout-rules)
-- Offers are made at expiry and the tenant compares the actual renewal quote
-  against the options available in that month's shared search pool. Preserve
-  the three agreed policy scenarios and separate signed rent history from
-  unaccepted vacant quotes.
+- The city presets issue a renewal quote or a funded renovation notice one month
+  before expiry. The tenant reserves a clear favorite using a configurable $50
+  monthly rent-equivalent margin over all alternatives. At expiry, the tenant
+  adds remembered, still-available listings to a fresh draw and uses current
+  asking rents. An outstanding renewal quote is binding on the landlord. A buyout offer
+  is evaluated once at expiry for an eligible tenant still in place.
+- The active city adds a 0.125 maximum neighborhood attachment bonus to the
+  0.50 apartment bonus. A within-neighborhood move preserves neighborhood tenure.
+  Both tenure scales default to 60 months.
 - Value buyouts on the rent **increase** over renewal, discounted over the
   decision horizon and bounded by funds available. Search at the maximum
   fundable offer, solve for the selected option's minimum acceptable payment,

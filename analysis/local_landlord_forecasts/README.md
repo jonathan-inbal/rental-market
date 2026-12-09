@@ -84,3 +84,83 @@ probability equal to the training signing rate scored 0.03245. These scores
 measure performance under the archived posting rules. They do not establish a
 causal effect of a price change, or validate the choice of a constant hazard
 over the life of a new listing.
+
+## Pricing from current asking rents and competing vacancies
+
+Reproduce the backtest on the two-seed immigration sweep from the repository root.
+
+```sh
+.venv/bin/python analysis/local_landlord_forecasts/listing_vacancy_heuristic.py \
+  save/seed_sweep_20261130T130750_197488Z --train-seed 73129 --test-seed 95843
+```
+
+The candidate is an opening-price heuristic. For each unit, take the median asking rent
+`M` among visible competing listings within one quality point in the same neighborhood.
+Fall back to all visible local rivals if none meet the quality band. Exclude the subject
+unit and sample without replacement using its owner's information score. Estimate the
+local count of competing vacancies `V` by dividing the sampled count by that score.
+A listing must be on market, available, unoccupied, unreserved and carry a positive ask.
+Each forecast uses the previous month's closing snapshot, including the subject's quality.
+Cases without a visible rival or a previous quality have no forecast. Previously reserved
+units are excluded because their prices have already been agreed.
+
+The outcome is the subsequent month's freely priced new contract rent. Both seeds cover
+the free market and stabilized buyout/reset policies at 3, 5, 7, 9, 11 and 13% potential
+immigration. Seed 73129 supplies 18,565 scored signings in months 121–240. Seed 95843
+supplies 21,021 of 21,479 eligible signings in months 241–360. Each contract counts
+once. A least-squares fit predicts log(signed rent / M) from an intercept and the
+estimated number of rival listings above the training median of 13.68. The vacancy slope
+is constrained to zero or below. Forecast accuracy is measured in dollars per month.
+
+| Quote rule | Held-out mean absolute error | Mean prediction minus signed rent |
+|---|---:|---:|
+| Median asking rent | $383.03 | +$288.44 |
+| Median with a constant fitted adjustment | $308.55 | −$95.69 |
+| Median with a vacancy adjustment, equal to the median at 13.68 rivals | $383.82 | +$292.72 |
+| Median with both fitted adjustments | $307.34 | −$93.79 |
+
+The combined estimate is `M × exp(−0.151249 − 0.000450 × (V − 13.6825))`.
+Ten additional rivals reduce it by 0.45%. Training used one seed and validation used
+one later-period seed. The printed output shows errors separately by policy and rate.
+
+Among 89,128 held-out free-market listing-months with visible rivals, the following
+fractions leased in the next month. Below means under 90% of the comparable median,
+near means 90% to under 110%, and above means at least 110%. High competition begins
+at the training median of 13.68 estimated rivals.
+
+| Asking rent relative to comparable listings | Low competition | High competition |
+|---|---:|---:|
+| Below | 26.6% | 26.0% |
+| Near | 11.9% | 5.9% |
+| Above | 6.5% | 4.0% |
+
+These frequencies describe available units left at month end. Within each price band,
+units can differ in quality, vacancy duration, demand and later markdowns. A later
+lease can sign at a different rent. The archive observes only the price path chosen by
+the incumbent pricing rule, so it cannot establish the profit from switching rules.
+
+### Sensitivity to the settlement period
+
+Append `--after-months 120 240` to the backtest command above. The first window
+covers months 121–360 and contains the second, months 241–360. Both score seed
+95843. The original coefficients use seed 73129 in months 121–240. The optional
+window refits train on seed 73129 over the same calendar months being scored on
+seed 95843. Occupancy is the average of monthly occupied / on-market units with
+equal weight per policy, immigration rate and month.
+
+| Held-out outcome | Months 121–360 | Months 241–360 |
+|---|---:|---:|
+| Occupancy across the two policies | 79.8% | 81.3% |
+| Scored freely priced move-ins | 40,086 | 21,021 |
+| Median asking rent, MAE | $356.39 | $383.03 |
+| Vacancy adjustment only, original fit, MAE | $356.65 | $383.82 |
+| Constant discount, original fit, MAE | $295.00 | $308.55 |
+| Constant discount and vacancy adjustment, original fit, MAE | $293.79 | $307.34 |
+| Constant discount, window refit, MAE | $295.33 | $309.22 |
+| Constant discount and vacancy adjustment, window refit, MAE | $294.20 | $308.16 |
+
+For continuing free-market offers within 10% of the comparable median, the
+next-month signing rate with low versus high local competition was 11.8% versus
+5.5% in months 121–360 and 11.9% versus 5.9% in months 241–360. Both use the
+same cutoff of 13.68 estimated rivals. The two-seed comparison reuses the
+archived policy and price paths.

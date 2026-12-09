@@ -23,6 +23,8 @@ def property_report_inputs(city, events):
         elif event["event"] == "buyout_completed":
             buyouts_by_owner[event["landlord_id"]].append(event["payment"])
             turnover_costs_by_owner[event["landlord_id"]].append(event["turnover_cost"])
+    for aid, notice in city.renovation_notices.items():
+        escrow_by_owner[city.apartments[aid].owner_id].append(notice.cost)
     for deal in city.pending:
         escrow_by_owner[city.apartments[deal.source_id].owner_id].append(deal.escrow)
     return (units_by_neighborhood, rents_by_owner, renovation_costs_by_owner,

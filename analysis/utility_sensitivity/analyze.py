@@ -16,6 +16,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+from rental_abm.social_preferences import composition_score
 from rental_abm.attachment import attachment_bonus
 from rental_abm.commuting import commute_penalty
 from rental_abm.config import load_config
@@ -57,8 +58,10 @@ def controlled_trades(economy):
                     - commute_penalty(commuting, tenant, str(faster), income, economy))
             rows.append((f"Commute {slower} → {faster} min", income, spending, gain,
                          equivalent_premium(spending, gain, coefficient), "Monthly"))
+        target = economy.coethnic_target_share
+        composition_gain = composition_score(.5, target) - composition_score(.25, target)
         for label, gain in (
-            ("Same-group share 25% → 50%", tenant.coethnic_preference*.25),
+            ("Same-group share 25% → 50%", tenant.coethnic_preference * composition_gain),
             ("5 years of attachment at age 50", attachment_bonus(tenant, 60, 60, economy)),
             ("Suburban affinity +1 point", 1.0),
         ):
@@ -135,7 +138,7 @@ def menu_diagnostics(experiment, months, source, economy, sample_size):
                     "desirability": (income_weight*ast.literal_eval(tenant.theta)["desirability"]*desirability)[affordable],
                     "commute": (-(1-tenant.alpha)*commute_scale/(1+commute_scale)*
                                 np.log1p(economy.commute_income_sensitivity*relative_income))[affordable],
-                    "coethnic": (tenant.coethnic_preference*share)[affordable],
+                    "coethnic": (tenant.coethnic_preference*composition_score(share, economy.coethnic_target_share))[affordable],
                 }
                 score = sum(components.values())
                 winner = int(np.argmax(score))

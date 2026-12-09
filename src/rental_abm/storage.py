@@ -100,7 +100,7 @@ class RunStore:
         # Empty cities still publish valid, header-only agent tables.
         self.ensure_table("tenants.csv", ["month", "tenant_id", "status", "arrival_month", "entry_month", "exit_month",
                          "regulated", "demographic_group", "information_score",
-                         "head_age", "age_band", "immigration_source_id", "apartment_id", "income", "suburbs_affinity", "alpha", "theta", "work_neighborhood_id", "tenure_months", "attachment_utility_bonus", "commute_minutes", "commute_utility_penalty", "utility_consumption", "base_income", "annuity_income",
+                         "head_age", "age_band", "immigration_source_id", "apartment_id", "income", "suburbs_affinity", "alpha", "theta", "work_neighborhood_id", "tenure_months", "attachment_utility_bonus", "neighborhood_tenure_months", "neighborhood_attachment_utility_bonus", "commute_minutes", "commute_utility_penalty", "utility_consumption", "base_income", "annuity_income",
                          "coethnic_preference", "coethnic_share", "coethnic_utility_bonus", "rent", "consumption", "utility",
                          "retirement_month", "demographic_exit_month", "priced_out_cause", "suburbs_nonspending_utility", "suburbs_utility", "suburbs_spending", "continuation_value", "value_change_from_initial"])
         self.ensure_table("apartments.csv", ["month", "apartment_id", "owner_id", "neighborhood_id",

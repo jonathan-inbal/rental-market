@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
+from .social_preferences import composition_score
 
 
 def common_suburban_price(path, prices, economy):
@@ -32,8 +33,8 @@ def opening_outcomes(path, cfg):
     e = cfg["economy"]
     months = pd.read_csv(path/"monthly.csv").set_index("month")
     fields = ["month","tenant_id","status","utility","income","rent","attachment_utility_bonus",
-              "coethnic_utility_bonus","commute_minutes"]
-    histories = pd.read_csv(path/"tenants.csv", usecols=fields, dtype={"tenant_id":str})
+              "coethnic_utility_bonus","commute_minutes","neighborhood_attachment_utility_bonus"]
+    histories = pd.read_csv(path/"tenants.csv", usecols=lambda c: c in fields, dtype={"tenant_id":str})
     histories = histories[histories.tenant_id.isin(members) & histories.month.gt(0)]
     residents = histories[histories.status.eq("resident")].set_index(["month","tenant_id"])
     terminal = histories[histories.status.eq("priced_out")].set_index("tenant_id").month
@@ -57,7 +58,8 @@ def opening_outcomes(path, cfg):
         lambda theta: sum(w*max(0.,attributes.get(key,0.)-level) for key,w in theta.items()))
     weights = e["demographics"].get("pop_dist",[.25]*4)
     shares = dict(zip("ABCD",np.array(weights)/sum(weights)))
-    d = h.suburbs_affinity + h.coethnic_preference * h.demographic_group.map(shares).fillna(0.)
+    d = h.suburbs_affinity + h.coethnic_preference * composition_score(
+        h.demographic_group.map(shares).fillna(0.), e.get("coethnic_target_share", 1.0))
     commute = h.work_neighborhood_id.map(initial["commute_times"].get("suburbs", {})).fillna(0.)
     months_by_id = h.demographic_exit_month.fillna(np.inf)
     retirement = h.retirement_month.fillna(np.inf)
@@ -82,7 +84,7 @@ def opening_outcomes(path, cfg):
         city = residents.loc[month] if month in resident_months else residents.droplevel(0).iloc[0:0]
         frame.loc[city.index,"r"] = city.rent
         frame.loc[city.index,"y"] = city.income
-        frame.loc[city.index,"d"] = city.attachment_utility_bonus + city.coethnic_utility_bonus
+        frame.loc[city.index,"d"] = city.attachment_utility_bonus + city.coethnic_utility_bonus + city.get("neighborhood_attachment_utility_bonus", 0.)
         minutes.loc[city.index] = city.commute_minutes
         x = e["commute_utility_strength"] * minutes/60 if e["commuting_enabled"] else minutes*0
         frame["time"] = (1-h.alpha)*x/(1+x)

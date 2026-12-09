@@ -66,6 +66,7 @@ class EconomyConfig:
     immigration_sampling_mode: str = "census"
     demographics: dict = field(default_factory=dict)
     coethnic_preference_strength: float = 0.3
+    coethnic_target_share: float = 2 / 3
     immigration_rate: float = 0.005  # annual arrivals as a fraction of initial households
     outside_option_mode: str = "initial_average"
     neighborhood_income_effect: float = 1.0
@@ -96,6 +97,8 @@ class EconomyConfig:
     reserve_premium_median: float = .40
     initialize_missing_tenant_ages: bool = True
     attachment_max_bonus: float = 0.2
+    neighborhood_attachment_max_bonus: float = 0.125
+    neighborhood_attachment_tenure_scale_months: float = 60.0
     attachment_tenure_scale_months: float = 60.0
     attachment_age_min: float = 18.0
     attachment_age_max: float = 80.0
@@ -155,7 +158,14 @@ class EconomyConfig:
     landlord_information_max: float = 0.75
     buyout_landlord_years: float | None = None
     buyout_tenant_forecast: str = "standard"
-    renewal_timing: str = "advance"
+    renewal_timing: str = "notice_and_expiry"
+    notice_search_rule: str = "rent_margin_recall"
+    notice_rent_margin: float = 50.0
+
+    def __setstate__(self, state):
+        # Local experiment checkpoints also contain pickled resolved configurations.
+        self.__dict__.update({"neighborhood_attachment_max_bonus": 0., "notice_search_rule": "best_visible", **state})
+
 
     @property
     def monthly_inflation_rate(self) -> float:
@@ -274,7 +284,11 @@ class Config:
                 raise ValueError(f"Unknown {role} information rule: {rule}")
             if not 0 <= lower <= upper <= 1:
                 raise ValueError(f"{role} information bounds must satisfy 0 <= min <= max <= 1")
-        if e.buyout_tenant_forecast not in ("standard", "payout") or e.renewal_timing not in ("advance", "expiry"):
+        if e.notice_search_rule not in ("rent_margin_recall", "best_visible"):
+            raise ValueError("unknown notice_search_rule")
+        if not math.isfinite(e.notice_rent_margin) or e.notice_rent_margin < 0:
+            raise ValueError("notice_rent_margin must be finite and nonnegative")
+        if e.buyout_tenant_forecast not in ("standard", "payout") or e.renewal_timing not in ("advance", "expiry", "notice_and_expiry"):
             raise ValueError("Invalid buyout tenant forecast or renewal timing")
         if any(not math.isfinite(value) or value < 0 for value in
                (p.comparable_quality_band, p.comparable_quality_adjustment, p.comparable_markup)):
@@ -333,6 +347,8 @@ class Config:
             raise ValueError("maintenance_rent_review_years must specify a positive whole number of months")
         if r.units_per_landlord is not None and (type(r.units_per_landlord) is not int or r.units_per_landlord < 1):
             raise ValueError("units_per_landlord must be a positive integer")
+        if not 0 <= e.coethnic_target_share <= 1:
+            raise ValueError("coethnic_target_share must be between zero and one")
         if any(not math.isfinite(v) or v < 0 for v in (e.maintenance_quality_sensitivity, e.coethnic_preference_strength)):
             raise ValueError("maintenance sensitivity and coethnic strength must be finite and nonnegative")
         if e.immigration_sampling_mode not in ("census", "bootstrap"):
@@ -386,6 +402,9 @@ class Config:
             raise ValueError("suburbs_initial_maintenance_cost must be finite and nonnegative")
         if not isinstance(e.initialize_missing_tenant_ages,bool):
             raise ValueError("initialize_missing_tenant_ages must be boolean")
+        if (not math.isfinite(e.neighborhood_attachment_max_bonus) or e.neighborhood_attachment_max_bonus < 0
+                or not math.isfinite(e.neighborhood_attachment_tenure_scale_months) or e.neighborhood_attachment_tenure_scale_months <= 0):
+            raise ValueError("invalid neighborhood attachment strength or tenure scale")
         attachment_values=(e.attachment_max_bonus,e.attachment_tenure_scale_months,e.attachment_age_min,e.attachment_age_max,e.attachment_young_age_factor)
         if not all(math.isfinite(v) for v in attachment_values) or e.attachment_max_bonus<0 or e.attachment_tenure_scale_months<=0:
             raise ValueError("invalid attachment strength or tenure scale")
@@ -493,7 +512,7 @@ class Config:
             raise ValueError("Funded profit bids require shared discounted landlord valuations")
         if shared != (p.withdrawal_rule == "vacancy_duration") or shared != (e.renovation_evidence == "shared_profit"):
             raise ValueError("Shared valuations require shared renovation appraisal and the vacancy-duration deadline")
-        if shared and (e.renewal_timing != "expiry" or e.renovation_horizon_months is None
+        if shared and (e.renewal_timing not in ("expiry", "notice_and_expiry") or e.renovation_horizon_months is None
                        or e.renovation_valuation_mode != "incremental" or p.renewal_discount != 0
                        or p.vacancy_wait_weights or p.opening_listing_markup or p.comparable_markup
                        or not isinstance(p.profit_model, ProfitModel)
@@ -567,11 +586,13 @@ def load_saved_config(run_dir: str | Path) -> Config:
     run["initial_state_path"] = str(snapshot) if snapshot.is_file() else None
     # Missing fields in old archives describe the pre-inflation/migration model.
     raw["economy"].setdefault("inflation_rate", 0.0)
+    raw["economy"].setdefault("renewal_timing", "advance")
     raw["economy"].setdefault("income_inflation_enabled", False)
     raw["economy"].setdefault("maintenance_cost_model", "input_linear")
     raw["economy"].setdefault("maintenance_rent_share", 0.0)
     raw["economy"].setdefault("immigration_sampling_mode", "bootstrap")
     raw["economy"].setdefault("coethnic_preference_strength", 0.0)
+    raw["economy"].setdefault("coethnic_target_share", 1.0)  # Historical linear preference.
     raw["economy"].setdefault("immigration_rate", 0.0)
     raw["economy"].setdefault("outside_option_mode", "fixed")
     raw["economy"].setdefault("neighborhood_income_effect", 0.0)
@@ -581,6 +602,8 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("suburbs_pricing_mode", "feedback")
     raw["economy"].setdefault("suburbs_occupancy_base", "on_market")
     raw["economy"].setdefault("attachment_max_bonus", 0.0)
+    raw["economy"].setdefault("neighborhood_attachment_max_bonus", 0.0)
+    raw["economy"].setdefault("notice_search_rule", "best_visible")
     raw["economy"].setdefault("initialize_missing_tenant_ages", False)
     raw["economy"].setdefault("spending_utility_multiplier", 1.0)
     raw["economy"].setdefault("monthly_nonhousing_expenses", 0.0)

@@ -74,7 +74,13 @@ Version 0.50.1 evaluates the full price grid in one NumPy calculation. For each 
 
 ## Investment, withdrawal and re-entry
 
-For renovation $j$, approve only if the owner can pay $K_j$ now and $V_{120}(\mathrm{upgrade}_j)-V_{120}(\mathrm{continue})-K_j>0$, where both values are operating profits before the upfront outlay. Continuing means the executable renewal, current listing with remaining markdown and withdrawal clocks, or continued idleness when withdrawn. Upgrades cost 4, 10 or 20 times last rent for gains of 1, 2 or 3 points and take 2, 4 or 6 months. Construction consumes part of the 120 months. Foregone net income enters through the continuing path once. A six-month project has at most 114 post-construction rental months. Target upkeep reflects the quality change, expected assessment and known wear before handover. Projects compete for the owner's existing cash. An original withdrawn unit can be renovated in a later month under the existing renovation rights. Portfolio funding ranks individual positive-NPV projects and rechecks cash before each commitment. A strict portfolio optimum could instead select two smaller projects whose combined value exceeds the top single project. The vacant-only protection and stabilized withdrawal exemption still apply.
+An owner commits to project $j$ if spendable cash covers its cost $K_j$ and the incremental present value is positive,
+
+$$V_{120}(\mathrm{upgrade}_j)-V_{120}(\mathrm{continue})-v^n K_j>0,$$
+
+where $v=(1+i_{\mathrm{monthly}})^{-1}$ and $n$ is zero for a vacant project or one for an occupied project with notice. Both alternatives run for 120 months from the decision. Both collect the same contract rent and pay the same upkeep during an occupied notice month, so this common flow cancels. The landlord reserves $K_j$ at notice and pays it when construction starts. A six-month project on an occupied home leaves at most 113 months to collect rent after the work.
+
+Continuing means offering renewal, maintaining the current listing with its remaining markdown and withdrawal clocks, or leaving a withdrawn unit idle. Upgrades cost 4, 10 or 20 times last rent for gains of 1, 2 or 3 points and take 2, 4 or 6 months. Foregone net income enters through the continuing path once. Target upkeep reflects quality, reassessment and wear before handover. Owners rank affordable projects by incremental NPV and recheck cash before each commitment. The vacant-only protection and stabilized withdrawal exemption still apply.
 
 Let $A_k$ indicate active rental use at month $k$, including unsuccessful marketing. If a reserve fails to let before the unregulated deadline, it can return to its outside use. Admission requires
 

@@ -98,12 +98,14 @@ with base income indexed to the current price level when income inflation is ena
 
 Monthly utility adds:
 
-    coethnic_bonus = tenant.coethnic_preference * share_of_neighbors_in_tenant_group
+    coethnic_bonus = tenant.coethnic_preference * (target - abs(share_of_neighbors_in_tenant_group - target))
 
 The coefficient has configurable mean `coethnic_preference_strength = 0.3` and a
 mean-preserving lognormal perturbation using `preference_noise_std = 0.1`.
-A change from 25% to 75% coethnic neighbors therefore adds about 0.15 utility units
-at the default coefficient. It affects move, entry, staying and buyout valuations
+The configurable `coethnic_target_share` defaults to two-thirds. The other groups
+are pooled. At the mean coefficient, neighborhoods with 25%, two-thirds and 100%
+same-group neighbors contribute 0.075, 0.20 and 0.10 utility points respectively.
+Archived runs predating this setting use their original linear rule (target 1). It affects move, entry, staying and buyout valuations
 and realized utility, without changing consumption or affordability.
 
 Shares count leased resident households, excluding the evaluating household.

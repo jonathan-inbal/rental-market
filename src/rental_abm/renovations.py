@@ -115,24 +115,30 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
         return []
     if not e.renovation_enabled or a.renovation_end_month is not None:
         return []
-    if city.month < renovation_eligible_month(a, e.renovation_cooldown_months):
+    occupied = a.id in city.leases
+    notice = int(occupied and e.renewal_timing == "notice_and_expiry")
+    if a.id in city.renovation_notices or city.month + notice < renovation_eligible_month(a, e.renovation_cooldown_months):
         return []
     if a.id in city.reserved_ids() or any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
         return []
-    if a.id in city.leases and (city.month < a.next_review_month or e.renovation_tenancy == "vacant_only"):
-        return []
+    if occupied:
+        lease = city.leases[a.id]
+        if e.renovation_tenancy == "vacant_only" or lease.renewal_notice_month is not None:
+            return []
+        if (notice and lease.next_review_month != city.month + 1) or city.month + notice < lease.next_review_month:
+            return []
     if a.last_rent < 0:
         return []
     if e.renovation_evidence == "shared_profit":
         if a.withdrawn_month == city.month:
             return []
-        return appraisal.projects(a)
+        return appraisal.projects(a, notice=notice)
     if e.renovation_evidence == "owner_comparables":
         if not isinstance(references, NeighborhoodPricing) or not references.new_leases_only:
             raise ValueError("Owner appraisal requires the configured new-lease comparable sample")
         if a.id in city.leases and renewal_quote is None:
             raise ValueError("Owner appraisal of an occupied unit requires its renewal offer")
-        return owner_project_values(city, a, e, policy, references, renewal_quote, stays_withdrawn)
+        return owner_project_values(city, a, e, policy, references, renewal_quote, stays_withdrawn, notice=notice)
     if references is None:
         references = renovation_reference_rents(city, e)
     reference = references.get(a.neighborhood_id)
@@ -145,6 +151,7 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
     may_withdraw = not policy.regulated(a)
 
     def net_rent_without_renovation(offset):
+        offset += notice
         ceiling = policy.maximum_legal_rent(a, city.month + offset, new_lease=True)
         rent = min(reference*a.quality, ceiling)
         maintenance = cost_with_inflated_base(a.operating_cost, a.maintenance_rent_surcharge, inflation**offset)
@@ -160,9 +167,9 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
         quality = a.quality+gain
         if e.maximum_quality is not None and quality > e.maximum_quality:
             continue
-        rent = min(reference*quality, policy.maximum_legal_rent(a, city.month+duration, new_lease=True))
+        rent = min(reference*quality, policy.maximum_legal_rent(a, city.month+notice+duration, new_lease=True))
         maintenance = cost_with_inflated_base(cost_at_quality(a, quality, e), a.maintenance_rent_surcharge,
-                                             inflation**duration)
+                                             inflation**(notice+duration))
         baseline = net_rent_without_renovation(duration) if incremental else 0.
         monthly_gain = rent-maintenance-baseline
         if monthly_gain <= 0:
@@ -173,14 +180,16 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
         else:
             factor = -math.expm1(-duration*math.log1p(rate))/rate if rate > 0 else duration
             foregone_rent_pv = a.last_rent*factor
-        npv = pv-cost-foregone_rent_pv
+        pv /= (1+rate)**notice
+        foregone_rent_pv /= (1+rate)**notice
+        npv = pv-cost/(1+rate)**notice-foregone_rent_pv
         if npv > 0:
             options.append(RenovationOption(gain, duration, cost, rent, maintenance,
                                             baseline, monthly_gain, pv, foregone_rent_pv, npv))
     return options
 
 
-def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, stays_withdrawn):
+def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, stays_withdrawn, *, notice=0):
     # Public asks forecast rents. Completed listing spells forecast time to let.
     signed_sample = pricing.observations(city, unit)
     sample = pricing.rent_pricing.observations(city, unit) if pricing.rent_pricing else signed_sample
@@ -190,8 +199,8 @@ def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, st
     cash = city.landlords[unit.owner_id].cash
     occupied = unit.id in city.leases
     old_surcharge = unit.maintenance_rent_surcharge
-    review = max(1, (city.last_maintenance_rent_review_month or 0) +
-                 economy.maintenance_rent_review_months - city.month)
+    review = max(0, max(1, (city.last_maintenance_rent_review_month or 0) +
+                 economy.maintenance_rent_review_months - city.month) - notice)
 
     def forecasts(quality):
         rent = pricing.comparable_rent(sample, quality)
@@ -226,7 +235,7 @@ def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, st
         if cost > cash or (economy.maximum_quality is not None and quality > economy.maximum_quality):
             continue
         rent, lag, fixed, tax = forecasts(quality)
-        rent = min(rent, policy.maximum_legal_rent(unit, city.month + duration, new_lease=True))
+        rent = min(rent, policy.maximum_legal_rent(unit, city.month + notice + duration, new_lease=True))
         baseline = 0. if stays_withdrawn else base_rent - base_cost - base_tax
         gain_net = rent - fixed - tax - baseline
         target_review = review + max(0, math.ceil((duration-review)/economy.maintenance_rent_review_months))*economy.maintenance_rent_review_months
@@ -246,8 +255,9 @@ def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, st
                          - no_project_flow(t)) / (1+rate)**(t+1)
                         for t in range(tail))
         terminal = _discounted_margin(gain_net, rate, tail, remaining_months)
-        npv = transient + terminal - cost
+        notice_discount = (1+rate)**-notice
+        npv = (transient + terminal - cost) * notice_discount
         if npv > 0:
             projects.append(RenovationOption(gain, duration, cost, rent, fixed+tax, baseline,
-                            gain_net, transient+terminal+loss, loss, npv, lag, base_wait))
+                            gain_net, (transient+terminal+loss)*notice_discount, loss*notice_discount, npv, lag, base_wait))
     return projects

@@ -128,6 +128,11 @@ def decisions(path, seed, policy, first, last, horizon=36, lookback=24, *, tenan
                           cfg["pricing"].get("opening_rent_rule") != "shared_profit")]
         decisions_now.extend((aid, e, True) for aid, e in offers[month].items())
         for aid, event, incumbent in decisions_now:
+            # Use only information available on the offer date, and measure
+            # acceptance and realized cash from the date the new term would start.
+            effective = event.get("effective_month", month) if incumbent else month
+            if effective > last:
+                continue
             i, u = ids[aid], units[aid]
             q, cost = quality[month, i], event["operating_cost"]
             old = event["current_rent"] if incumbent else last_rent[aid]
@@ -141,15 +146,15 @@ def decisions(path, seed, policy, first, last, horizon=36, lookback=24, *, tenan
             reg = bool(u["stabilized"] and policy != "free_market")
             x = list(ev.tenancy_features(q, reg) if tenancy else ev.features(q, reg))
             x[1] = math.log(ask/ev.base)
-            rows.append(dict(seed=seed, policy=policy, month=month, unit=aid, incumbent=incumbent, rent=ask,
+            rows.append(dict(seed=seed, policy=policy, month=effective, decision_month=month, unit=aid, incumbent=incumbent, rent=ask,
                              old=old, base=ev.base, cost=cost, lag=sign_lag.get((aid,month), nmonths+1),
                              ask_path=tuple(postings[month+d][aid]["asking_rent"] for d in
                                  range(min(horizon, spell_lengths[month].get(aid,0)))) if not incumbent else (),
                              observed_rounds=spell_lengths[month].get(aid,0),
                              surcharge=surcharge[aid], reassessed=assessed, review_in=review_period-month%review_period,
                              horizon_rate=rate, regulated_reset=reg and policy in ("vacancy_reset","buyout_reset"),
-                             renewed=(month,aid,event.get("tenant_id")) in renewed,
-                             receipts=paid[month,i], profit=op[month,i], investment=capital[month,i],
+                             renewed=(effective,aid,event.get("tenant_id")) in renewed,
+                             receipts=paid[effective,i], profit=op[effective,i], investment=capital[effective,i],
                              legal_cap=event["legal_ceiling"], new_reference=ev.new_lease_rent,price_index=ev.price_index,
                              tenure=max(0,month-tenancy_start.get(aid,month)) if incumbent else 0,
                              logged_pv=event.get("expected_profit_pv" if incumbent else "opening_net_income_pv"),

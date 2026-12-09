@@ -27,5 +27,18 @@ def neighborhood_coethnic_share(city, tenant, neighborhood_id, economy):
     return count / total if total > 0 else prior
 
 
+def composition_score(share, target):
+    """Peak at the target, with equal marginal slopes on either side."""
+    if target == 1.0:
+        return share  # Preserve archived linear scores exactly.
+    return target - abs(share - target)
+
+
+def neighborhood_coethnic_bonus(city, tenant, neighborhood_id, economy):
+    share = neighborhood_coethnic_share(city, tenant, neighborhood_id, economy)
+    return tenant.coethnic_preference * composition_score(share, economy.coethnic_target_share)
+
+
 def coethnic_bonus(city, tenant, apartment_id, economy):
-    return tenant.coethnic_preference * coethnic_share(city, tenant, apartment_id, economy)
+    neighborhood_id = city.apartments[apartment_id].neighborhood_id if apartment_id is not None else None
+    return neighborhood_coethnic_bonus(city, tenant, neighborhood_id, economy)

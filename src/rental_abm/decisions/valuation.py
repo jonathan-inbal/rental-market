@@ -6,7 +6,7 @@ from scipy.optimize import brentq
 from .utility import evaluate_utility, IncomeSensitiveUtility, is_income_budget, log_housing_utility
 from ..entities import Tenant
 from ..commuting import commute_penalty
-from ..attachment import attachment_bonus, forecast_attachment
+from ..attachment import forecast_attachment, initial_tenures, tenure_bonus
 from ..social_preferences import coethnic_bonus
 from ..moving_cost import move_surcharge, moving_utility_consumption
 
@@ -140,16 +140,12 @@ class PreparedForecast:
         return periods
 
     def _attachment(self, apartment_id):
-        initial_tenure = 0
-        if self.city is not None:
-            lease = self.city.leases.get(apartment_id)
-            if lease is not None and lease.tenant_id == self.tenant.id:
-                initial_tenure = self.start_month - lease.start_month
-        if initial_tenure not in self.attachment_paths:
-            self.attachment_paths[initial_tenure] = tuple(
-                attachment_bonus(self.tenant, initial_tenure + offset, self.start_month + offset, self.economy)
+        tenures = initial_tenures(self.city, self.tenant, apartment_id, self.start_month)
+        if tenures not in self.attachment_paths:
+            self.attachment_paths[tenures] = tuple(
+                tenure_bonus(self.tenant, tenures, self.start_month, offset, self.economy)
                 if self.city is not None else 0.0 for offset in range(self.economy.horizon))
-        return self.attachment_paths[initial_tenure]
+        return self.attachment_paths[tenures]
 
     def __call__(self, rent, quality, attributes, apartment_id, transfer=0.0):
         surcharge = self.move_surcharge if apartment_id != self.home else 0.0
@@ -181,7 +177,12 @@ class PreparedForecast:
         representative = {unit.neighborhood_id: unit.id for unit in units}
         social = {key: coethnic_bonus(city, tenant, unit_id, economy)
                   for key, unit_id in representative.items()}
+        if not units:
+            return np.empty(0)
         attachment = self._attachment(None)
+        if economy.neighborhood_attachment_max_bonus:
+            paths = {nid: self._attachment(uid) for nid, uid in representative.items()}
+            attachment = np.asarray([paths[u.neighborhood_id] for u in units]).T
         attributes = {key: city.neighborhoods[key].attributes for key in representative}
         result = np.zeros(len(options), dtype=float)
         feasible = np.ones(len(options), dtype=bool)
