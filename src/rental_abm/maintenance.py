@@ -2,12 +2,29 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from itertools import accumulate
+from math import isfinite
+
+
+def validate_bands(settings):
+    if (not 0 < settings.maintenance_low_threshold < settings.maintenance_high_threshold < float("inf")
+            or not 0 < settings.maintenance_middle_factor < float("inf")
+            or any(not isfinite(v) or v < 0 for v in
+                   (settings.maintenance_low_entry, settings.maintenance_low_curvature, settings.maintenance_high_curvature))):
+        raise ValueError("Invalid maintenance bands or premiums")
 
 
 def quality_factor(quality, economy):
     if economy.maintenance_cost_model == "input_linear":
         return quality
-    return 0.75 + economy.maintenance_quality_sensitivity * 0.5 * quality
+    if economy.maintenance_cost_model == "affine":
+        return 0.75 + economy.maintenance_quality_sensitivity * 0.5 * quality
+    premium = 0.
+    if quality <= economy.maintenance_low_threshold:
+        gap = economy.maintenance_low_threshold - quality
+        premium = economy.maintenance_low_entry + economy.maintenance_low_curvature * gap**2
+    elif quality > economy.maintenance_high_threshold:
+        premium = economy.maintenance_high_curvature * (quality - economy.maintenance_high_threshold)**2
+    return economy.maintenance_middle_factor * (1 + economy.maintenance_quality_sensitivity * premium)
 
 
 def cost_with_inflated_base(cost, surcharge, inflation_factor):

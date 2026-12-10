@@ -1,6 +1,7 @@
 """Realized, undiscounted housing surplus from the standard settlement histories."""
 from pathlib import Path
 from .report_window import report_window
+from .decisions.utility import spending_weight, supports_log_rent_inverse
 import json
 
 import numpy as np
@@ -23,7 +24,7 @@ def zero_utility_willingness_to_pay(rent, consumption, utility, alpha, spending_
 
 def willingness_to_pay(rent, consumption, utility, reservation_utility, alpha, spending_multiplier):
     """Find the city rent where monthly utility equals the outside alternative."""
-    coefficient = spending_multiplier * (1 - alpha)
+    coefficient = spending_weight(alpha, spending_multiplier)
     return rent - consumption * np.expm1((reservation_utility - utility) / coefficient)
 
 
@@ -53,8 +54,7 @@ def completed_buyout_receipts(run_dir, owner_payments):
 
 def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
     """Write household and owner totals as well as monthly city totals."""
-    if (config.components.consumption != "income_budget"
-            or config.components.utility not in ("income_sensitive", "log_housing")):
+    if not supports_log_rent_inverse(config.components):
         raise ValueError("Housing surplus requires a supported log-spending utility and income budget")
     run_dir = Path(run_dir)
     output_dir = run_dir if output_dir is None else Path(output_dir)

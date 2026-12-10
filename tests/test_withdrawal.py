@@ -25,13 +25,13 @@ class WithdrawalTests(unittest.TestCase):
     def price(self, s):
         s._price_vacancies(market_snapshot(s.city, s.config.pricing))
 
-    def test_only_vacant_effectively_unregulated_loss_making_units_withdraw(self):
+    def test_vacant_loss_making_units_can_withdraw_in_every_policy(self):
         for scenario in ('buyout_reset', 'stabilized', 'free_market'):
             with self.subTest(scenario=scenario):
                 s = self.prepare(scenario)
                 self.price(s)
                 self.assertTrue(s.city.apartments['A6'].withdrawn)
-                self.assertEqual(s.city.apartments['A4'].withdrawn, scenario == 'free_market')
+                self.assertTrue(s.city.apartments['A4'].withdrawn)
                 self.assertFalse(s.city.apartments['A3'].withdrawn)  # occupied, unregulated
                 self.assertFalse(s.city.apartments['A1'].withdrawn)  # occupied
                 self.assertNotIn('A6', {a.id for a in s.city.available()})
@@ -52,7 +52,7 @@ class WithdrawalTests(unittest.TestCase):
         self.price(s)
         self.assertTrue(a.withdrawn)
         self.assertEqual(a.asking_rent,0)
-        event = next(e for e in s.events if e['event'] == 'apartment_withdrawn')
+        event = next(e for e in s.events if e['event'] == 'apartment_withdrawn' and e['apartment_id']==a.id)
         self.assertAlmostEqual(event['market_estimate'],100)
         self.assertAlmostEqual(event['market_minus_maintenance'],-150)
         self.assertNotIn(a.id, {a.id for a in s.city.available()})
@@ -77,11 +77,11 @@ class WithdrawalTests(unittest.TestCase):
         self.price(s)
         m = monthly_metrics(s.city, s.policy, s.config.run.scenario, s.events, {})
         self.assertEqual(m['apartment_count'], 6)
-        self.assertEqual(m['withdrawn_count'], 1)
-        self.assertEqual(m['active_apartment_count'], 5)
+        self.assertEqual(m['withdrawn_count'], 3)
+        self.assertEqual(m['active_apartment_count'], 3)
         self.assertEqual(m['vacancy_count'], 3)
-        self.assertEqual(m['market_vacancy_count'], 2)
-        self.assertAlmostEqual(m['market_vacancy_rate'], .4)
+        self.assertEqual(m['market_vacancy_count'], 0)
+        self.assertEqual(m['market_vacancy_rate'], 0.)
         before = balance(s.city)
         s._settle()
         # Withdrawal removes both availability and the current maintenance charge.

@@ -50,7 +50,7 @@ these active defaults.
 
 Owners choose a feasible opening quote that maximizes expected discounted rental receipts less operating costs over 12 months plus the expected fully vacant months at that quote. The standard ceiling is 120% of the mean rent currently paid in the same neighborhood within one quality point, subject to legal caps. A cost floor above the ceiling leaves the unit unquoted with its vacancy clock running. An incumbent already above the ceiling can renew at the current rent. The first signing probability depends on the proposed price. Later signing probabilities use the ask after scheduled markdowns and the age of the listing.
 
-The owner holds the opening ask for the forecast vacancy period, rounded up to at least one search round. Thereafter an unlet unit marks down 2% each month to its ordinary floor. An unregulated vacancy withdraws after 24 completed rental months. Protected units keep listing. Month-zero quotes follow the separately configured fixed-maintenance multiple. Historical rent rules remain selectable through their saved configurations. [Equations, estimation sample and limitations](landlord-profit.md)
+The owner holds the opening ask for the forecast vacancy period, rounded up to at least one search round. Thereafter an unlet unit marks down 2% each month to its ordinary floor. An unregulated vacancy also has a 24-month deadline. All vacant listings withdraw when expected discounted operating profit falls below their reservation profit. This test applies from the first vacant month to original and admitted reserve units. Month-zero quotes follow the separately configured fixed-maintenance multiple. Historical rent rules remain selectable through their saved configurations. [Equations, estimation sample and limitations](landlord-profit.md)
 
 ## State
 
@@ -112,22 +112,27 @@ for income-dependent housing preferences, commute penalties, and neighborhood
 desirability. Archived settings without this option replay with the current
 resident mean. Monthly logs record both the reference and the observed city mean.
 
-Define m_i(t) = (Y_i(t)/Y_ref(t))^gamma, with gamma equal to the configurable
-income_preference_sensitivity (default 1):
+In the standard city let `r = total household income / indexed opening mean income`.
+The housing and spending terms of monthly utility are
 
-    u_i(c,j;t) = beta_c*(1-alpha_i)*log(c)
-                 + m_i(t) * [alpha_i*log(q_j/q_min) + theta_i dot (z_j-z_min)]
+    beta_c (1-alpha) log(discretionary spending)
+      + A (q-c) / (q+s)
+      + r^gamma sum_k theta_k max(0, z_k - z_min,k)
 
-The active quality origin is 1.0 and the attribute origin is 0.0. Apply a positive part to each log-quality premium and each attribute difference. Earlier configurations computed these origins from the contemporaneous minimum in the choice set. The current origins therefore also apply when comparing the same household between policies.
+Commute, home and neighborhood attachment, neighborhood composition and suburban affinity enter separately.
+The standard quality rule is `quality_utility_rule = "centered"`. Its neutral point is 2.5 at the opening residents’ mean income, 4 at their 95th percentile and 5 at their 99th percentile. These are configurable population centers. Each household adds one persistent draw from Normal(0, 0.6²) in quality points, and the final center is clipped to [1, 10].
 
-Quality and desirability coefficients both increase with income relative to the
-reference when gamma>0, and equal reference alpha/theta at that income. The
-consumption coefficient is beta_c*(1-alpha); these are utility coefficients, not income
-shares. Known stream expirations alter both consumption and weights during a
-forecast; hypothetical buyout income does too. The income reference and neighborhood
-snapshot stay frozen across a decision forecast rather than anticipating unknown
-future composition. Both locations use each household's total income for spending
-and preference weights.
+Let `x = log(Y / Y_ref)`, `h = log(P95 / mean)`, and `j = log(P99 / mean)`, using opening household incomes for the percentile ratios. The standard center is
+
+    b1 = (4 - 2.5) / h
+    b2 = (5 - 4) / (j - h)
+    c = clip(2.5 + offset + b1 min(x,h) + b2 max(0,x-h), 1, 10)
+
+This interpolates in log income and extends the outer segments beyond the anchors. The initial search uses source incomes, then checks the provisional residents. The completed opening city saves the two percentile ratios in its state. With the standard indexed reference income, this keeps the calibration fixed in real terms. An empty or tied sample without three distinct ordered income knots uses ratios of 1, 2 and 3. Active buyout payments count toward income when evaluating city and suburban options.
+
+The default softness `s` is 2. The nominal weight is `quality_utility_strength × alpha` with strength 3. To keep compensation valuable even for a low-quality home, the effective weight `A` is capped at `max(0, beta_c - J) (1-alpha) s / max(b1,b2)` when the spending margin and at least one slope are positive. Experimental settings with a spending coefficient below the commute bound lack the income-monotonicity guarantee and retain the nominal quality weight. Here `J = x_max / (1 + x_max)` for an income-sensitive commute penalty, where `x_max` is the longest modeled commute in hours times its disutility strength. Otherwise `J = 0`. This cap preserves the three income anchors. The quality slope is `A(c+s)/(q+s)²`. The same quality gain matters more at the bottom, and a higher center increases its value. The attribute origin is zero in the standard city and its income exponent defaults to one.
+
+The earlier `log_premium` rule remains available for replay. Its quality contribution is `r^gamma alpha max(0, log(q/q_min))`. Saved tenant histories for the centered rule include the household's offset and its apartment quality for each resident month.
 
 With no residents, neighborhood income feedback is neutral.
 
@@ -354,7 +359,7 @@ zero immigration and the old fixed outside mode rather than adding mechanisms si
 
 The standard tenant draws an information-score fraction of the available listings without replacement. At expiry the tenant can also revisit units seen at notice if they are still listed and available when their turn arrives. Each appears once at its current quote. Earlier vacancies that have since been leased, reserved or withdrawn are unavailable. A fresh draw can discover a newly listed unit, including a new vacancy at a familiar address.
 
-The shared randomized queue includes notice and expiry cohorts, prospective entrants, buyout recipients, and tenants who must move. At notice, the rent-margin rule determines whether a city choice merits immediate reservation. At expiry the tenant chooses among feasible current options at actual prices. The current lease can be renewed at its outstanding quote. A renovation notice removes the renewal option. A tenant who cannot afford either an available city option or the suburbs can be priced out. [Reservation and renewal rules](#buyouts)
+The shared randomized queue includes notice and expiry cohorts, prospective entrants, buyout recipients, and tenants who must move. At notice, the rent-margin rule determines whether a city choice merits immediate reservation. At expiry the tenant chooses among feasible current options at actual prices. The current lease can be renewed at its outstanding quote. A renovation notice removes the renewal option. A tenant who cannot afford either an available city option or the suburbs can be priced out. [Reservation and renewal rules](#regulation-and-renewals)
 
 ## Legacy logistic market information and pricing
 
@@ -394,14 +399,22 @@ constant-quality policy effect without further analysis.
 ## Quality, maintenance and withdrawal
 
 The city generator draws starting quality uniformly from 3 to 7 by default,
-with configurable `--min-quality` and `--max-quality`. The active affine
-maintenance rule uses the resulting quality and the base operating cost.
+with configurable `--min-quality` and `--max-quality`. The banded maintenance
+rule uses the resulting quality and the base operating cost.
 Existing CSVs retain their supplied starting qualities. Generated cities
 start vacant; affordable assignments emerge from matching without changing incomes
 or rents to force occupancy.
 
-The standard fixed component is `200 × (0.75 + 0.5 × quality)` per month at
-initial prices. Opening asks are five times this component, subject to the
+For a unit with base input $200, the default middle-band fixed upkeep is $450 per month. The standard `banded` rule uses the following premium:
+
+    q ≤ 3      premium = 0.10 + (101/360) (3-q)²
+    3 < q ≤ 7  premium = 0
+    q > 7      premium = (5/81) (q-7)²
+    fixed upkeep = base input × maintenance_middle_factor × (1 + maintenance_quality_sensitivity × premium)
+
+The default middle factor is 2.25 and sensitivity is 1. Thresholds, entry premium and curvatures are configurable. The 10% step applies at exactly quality 3. Upkeep is $1,000 at quality 1, $495 at 3, $450 at 5 and 7, and $700 at 10. A repair from 2 to 4 cuts fixed monthly costs by $171.25 even with no rent increase. An upgrade from 7 to 9 adds $111.11. For custom inputs without a base cost, the supplied upkeep anchors the curve at that unit’s starting quality.
+
+Opening asks are twice the fixed component, subject to the
 initialization policy's legal ceiling. After initial leases are signed and
 before monthly settlement starts, each unit is assessed a surcharge of
 `maintenance_rent_share × mean comparable active contract rent`. A comparable
@@ -416,48 +429,20 @@ comparables, carry the previous surcharge forward (zero if never assessed).
 Between reviews, quality changes and optional inflation change only the base
 component. The total applies to pricing floors, withdrawal and reentry tests,
 and renovation forecasts. Project appraisal updates the expected surcharge at its scheduled review.
-Withdrawn and renovating units still incur no maintenance charge.
+Withdrawn units have no upkeep charge. The landlord pays operating costs during fixed-price construction.
 `apartments.csv` records the surcharge and total potential cost separately.
 
-Vacant unregulated units post at or above 120% of current operating cost. Twenty-four completed vacant rental months trigger withdrawal at any price. Scheduled withdrawal precedes the current month's renovation and listing decisions. Legal stabilization prevents ordinary vacancy withdrawal. A renewal can fall below upkeep if the maximizing lawful offer lies there. [Re-entry conditions and monthly timing](landlord-profit.md)
+Vacant unregulated units post at or above the configured ordinary floor of 120% of current operating cost. The incumbent rent and policy rules govern renewals.
 
 ## Reserve supply
 
-`run.reserve_units_per_initial_unit` sets the number of potential rentals per
-opening rental. The standard 900-unit city uses one. The baseline therefore has 900
-opening rentals, 900 units initially in an alternative use, and 540 residents.
-The two pools have the same opening neighborhood and quality mix. Each of the
-90 landlords holds ten opening rentals and receives ten seeded, randomly assigned
-reserve rights. A reserve unit has its own wear and renovation clocks.
+The standard city starts with 900 rentals and 900 dormant reserve rights, distributed equally across neighborhoods. Each owner holds ten original units and ten randomly allocated rights. A reserve enters the suburban occupancy denominator permanently on first admission, including admission for construction.
 
-Let \(R_{i0}\) be the mean opening advertised rent for units within one quality
-point in unit \(i\)'s neighborhood and \(C_{i0}\) its opening monthly
-operating cost, including the rent assessment. The usual neighborhood quality
-adjustment applies if there are listings but no quality matches. When opening
-listings are unavailable the model uses the source unit's last rent.
-The reserve unit's monthly alternative-use value in opening dollars is
+Original stock draws a reservation-profit share uniformly between 0.10 and 0.40. Reserve stock draws between 0.50 and 2.00 and starts at quality 1. Each share is drawn once by seed and unit ID. Its dollar value each month equals that share times the unit’s current fixed upkeep. The separate local-rent assessment is an operating expense. With the standard $200 base, the initial reserve therefore requires $500–$2,000 in monthly profit.
 
-\[
-V_i=\max(0,R_{i0}-C_{i0})(1+p_i),\qquad
-\log p_i\sim N(\log(0.40),\sigma^2),\qquad
-\sigma=\log(0.40/0.15)/\Phi^{-1}(0.90).
-\]
+Owners use their usual price-dependent vacancy and rent forecast when comparing immediate listing with keeping a unit off market. The hurdle is discounted over the expected months of rental operation, including vacancies while offered. A vacant listing with forecast operating profit below the hurdle withdraws even when its profit is positive. This applies to every policy and both stock origins. Unregulated listings also retain the 24-month deadline. Firm reservations and existing leases are honored. A withdrawn unit or dormant reserve can enter as-is or via a cash-funded profitable renovation. An unactivated or withdrawn unit incurs no upkeep until it enters or construction begins. The reservation profit is a decision threshold. It is recorded separately from cash expenses.
 
-The median premium is 40% and its tenth percentile is 15%. Both are
-configurable under `economy.reserve_premium_median` and
-`economy.reserve_premium_p10`. Draws and assignments stay fixed across policies
-and immigration rates at a common seed. Opening rent fixes the valuation
-benchmark. Subsequent market rents can move independently.
-
-Each month the owner compares the expected operating value of listing with the indexed outside-use flow over 240 months. A reserve requires observed local price evidence and a strictly positive differential. After admission it faces the ordinary vacant-unit floor. Withdrawal returns an admitted reserve to its alternative use and triggers the same 240-month comparison on re-entry. The first stabilized lease on an admitted reserve establishes its rent basis. [Reserve valuation and distribution audit](landlord-profit.md)
-
-Suburban pricing uses all opening rentals and every reserve unit ever admitted
-in its occupancy denominator, including later withdrawals and renovations.
-Monthly outputs record the full physical count, rental count, dormant count,
-and first admissions. Admission events record the owner's estimated attainable
-rent, cost and threshold. The alternative-use value enters admission and re-entry.
-The existing housing welfare ledger has no cash receipt or expense for this
-imputed value, so it measures rental-market surplus.
+After withdrawal in month $w$, the unit can next qualify for direct re-entry or start a renovation in month $w+C$. Each withdrawal draws $C$ uniformly from the integers 6 through 18. Set the inclusive bounds with `pricing.withdrawal_cooldown_months = [6, 18]`, or supply one integer for a fixed delay. The model saves the eligibility month and uses the run seed, apartment ID and withdrawal month to reproduce the draw across policies. The usual profitability and funding checks apply once the delay expires. The clock applies to original rentals and previously admitted reserves. A never-admitted reserve remains eligible for its first investment decision. An opening snapshot with an undated withdrawal counts from month zero.
 
 ## Regulation and renewals
 
@@ -533,8 +518,7 @@ monthly ledgers expose both components. Replaying older saved settings uses
 
 ## Theoretical references
 
-The baseline log consumption/quality terms are a Cobb–Douglas preference representation;
-the amenity term and synthetic price-belief curve are explicit modeling choices.
+The historical log consumption/quality rule has a Cobb–Douglas interpretation. The current signed quality curve, banded upkeep and their coefficients are modeling assumptions for calibration.
 
 - Mc Breen, Goffette-Nagot and Jensen (2009), *An Agent-Based Simulation of Rental
   Housing Markets*, GATE Working Paper 09-08: https://doi.org/10.2139/ssrn.1405296
@@ -552,8 +536,7 @@ replication of any of these papers.
 An apartment has one of four states, `reserve`, `on_market`, `withdrawn`, or
 `renovating`. An occupied apartment counts as on market. Withdrawn and
 renovating rentals cannot accept leases or reservations. They remain in the
-occupancy denominator used in suburban pricing. Their actual routine
-maintenance charge is zero, while latent potential maintenance continues inflating.
+occupancy denominator used in suburban pricing. Construction incurs operating costs. Dormant and withdrawn units have zero cash upkeep.
 
 An owner can start an eligible vacant-unit project immediately. For an occupied
 unit, the owner decides one month before lease expiry. A funded renovation
@@ -565,46 +548,17 @@ still in the unit searches again that month. The `vacant_only` protection permit
 projects only after a unit is vacant. Stabilization rules still govern the rent
 after construction.
 
-Defaults under `[economy]`:
+Minor and intermediate projects add one and two quality points for $15,000 and $40,000. They take one and three months respectively and share a 120-month cooldown. A full renovation sets the completed apartment to a chosen higher integer quality from 4 through 10. It takes eight months for every target and has independent eligibility, including for a quality-1 reserve. A project starting in month $m$ returns to the market in $m+1$, $m+3$ or $m+8$, respectively. Full renovation leaves the ordinary-project clock intact.
 
-```toml
-renovation_enabled = true
-renovation_valuation_mode = "incremental"
-renovation_horizon_months = 120
-renovation_quality_gains = [1.0, 2.0, 3.0]
-renovation_rent_multipliers = [4.0, 10.0, 20.0]
-renovation_durations = [2, 4, 6]
-renovation_cooldown_months = 120
-randomize_initial_renovation_timing = true
-renovation_evidence = "shared_profit"
-degradation_enabled = true
-randomize_initial_degradation_timing = true
-degradation_interval_months = 120
-degradation_quality_loss = 1.0
-minimum_quality = 1.0
-maximum_quality = 10.0
-```
+For a full target `q = 4 + n`, the fixed upfront cost is
 
-Project cost equals its multiplier times the unit's last contracted rent, including
-its input rent if it has never been leased. Generated landlords start with zero cash by default (`--landlord-cash` can override
-this). The standard city uses the zero-cash input dataset. The owner must have the full cost
-available at commitment. An occupied project's reserved funds pay for construction at expiry. Each unit qualifies
-again 120 months after its previous project started. A project starting in month t
-with duration d is unavailable in months t through t+d-1 and returns in t+d. Its
-quality gain is applied on completion. A project is eligible only if its full gain
-fits at or below maximum_quality (default 10); gains are not clipped.
+    K(q) = 100,000 + 10,000 n + 5,000 n(n+1)/2
 
-Each owner values upgrading and continuing over 120 months from the decision. A two-month project leaves up to 118 rental months after construction for an immediately available vacant unit, or 117 for an occupied unit requiring notice. In the latter case, both alternatives earn the old rent during notice. The alternative can receive a renewal, face vacancy or remain withdrawn. Both alternatives use the same owner forecast, cap, discount rate and assessment timing. [Incremental NPV and conditional lease-up forecasts](landlord-profit.md)
+Targets 4 through 10 therefore cost $100,000, $115,000, $135,000, $160,000, $190,000, $225,000 and $265,000. Costs are specified in model dollars. The landlord must have the cash at commitment. An occupied unit still requires a lawful lease ending and, under the standard rule, a funded advance notice.
 
-At initialization, each unit independently draws its first renovation-eligibility
-month uniformly from integers 1 through `renovation_cooldown_months` (1–120 by
-default). This is permission to consider a project, not a scheduled renovation:
-cash in hand, lease expiry/vacancy, comparable rents and positive NPV are still
-required. After a real renovation starts, the full 120-month cooldown runs from
-that start date. The initial timer is separate from actual renovation history.
-Draws depend on the run seed and unit ID, are shared across comparison scenarios,
-and are saved rather than redrawn on replay. Setting
-`randomize_initial_renovation_timing = false` restores immediate initial eligibility.
+The ordinary-project horizon is 120 months from the decision and the full-project horizon is 240. Both include construction, vacancy after handover, quality-specific operating costs, periodic rent assessments, legal rent caps and discounted receipts. Continuing the tenancy, listing as-is or leaving the unit dormant provides the applicable baseline. A positive project NPV must also cover the unit’s reservation-profit stream after paying the upfront bill and upkeep. Landlords rank affordable improvements by incremental NPV divided by the discounted annuity factor for that project’s horizon. The highest monthly-equivalent gain is funded first and available cash is rechecked for each subsequent commitment.
+
+Each unit draws its first ordinary-project eligibility month uniformly from 1–120 by default. The seed and unit ID reproduce the draw.
 
 Initial wear age is an independent uniform integer draw over
 `[0, degradation_interval_months - 1]`. This is the age within a wear cycle,
@@ -617,7 +571,7 @@ the draw independently of the renovation timer. Setting
 origin. Replays keep their saved phases, including the common origin in older
 archives. Both degradation and renovation preserve the unit's
 inflation-adjusted base maintenance under the configured quality factor. A construction project
-straddling a degradation date adds its gain to the degraded quality on completion.
+straddling a degradation date applies its incremental gain to the degraded quality, or delivers the absolute target of a full project.
 
 `apartments.csv` records state, construction completion, upgrade amount, last
 renovation and degradation dates, initial wear age and next wear month,
@@ -750,7 +704,7 @@ Old saved configurations missing the field replay with beta_c=1.
 ### Nonlinear suburbs/city rent ratio
 
 In standard runs, city occupancy o is occupied units divided by all admitted
-rentals, including withdrawn and renovating units. M is the trailing quality-adjusted median of freely priced signings, including vacancy resets. The model measures both inputs after
+rentals, including withdrawn and renovating units. With `suburbs_rent_index = "active_market_rents"`, M is the median monthly contract rent across all currently occupied units whose last signing or renewal was market-priced. Each lease contributes once, at its actual rent and regardless of its age or quality. Vacancy-reset signings and freely priced first reserve leases qualify. A capped renewal ends eligibility even when the rent stays the same. The model measures both inputs after
 pending moves, renovation starts, re-entry and expiry offers, before the shared
 search pool. Each household sees the same quote for that search.
 
@@ -771,7 +725,7 @@ constant reference imply a constant quote. Standard configs set
 `suburbs_maintenance_floor_enabled = false` so the effective ratio follows
 the curve throughout.
 
-The common opening establishes the month-zero index. A later month without eligible transactions in the window carries forward the last observed index. The monthly source flag identifies the fallback. [Eligible contracts and formula](economic-review-implementation.md#suburban-rent)
+If no active lease qualifies, the model carries forward the last observed median. Before the first observation it uses the opening rent reference. The monthly source flag identifies which value was used. The earlier trailing, quality-adjusted index remains available as `market_signings`.
 
 The monthly log records the pricing-time reference, its source, occupancy,
 and the ratio. Closing `median_rent_unregulated` can differ from the median used
@@ -895,7 +849,7 @@ with sensitivity 1. Base cost 175 yields 218.75 at quality 1, 568.75 at quality 
 and 1,006.25 at quality 10 before inflation. Quality changes multiply current
 nominal maintenance by `factor(new_q)/factor(old_q)` in both realized accounting
 and renovation forecasts. Withdrawn/renovating units pay no maintenance, but their
-latent cost continues to inflate. Stabilized withdrawal exemptions remain in force.
+latent cost continues to inflate. This historical version exempted stabilized units. The current rule is documented in [Landlord valuation](landlord-profit.md).
 New generated inputs record the base; custom inputs without it retain their
 specified initial cost. Legacy saved configurations use `input_linear` scaling,
 bootstrap immigration, and disabled income indexing/social preferences unless
@@ -1104,9 +1058,7 @@ compounded by elapsed vacant months. When a proposed quote falls below maintenan
 a supported unit posts the cost floor instead. Withdrawal requires both a below-cost
 proposal and a below-cost neighborhood/quality-specific market estimate. A current
 contract covering maintenance is retained as a viable renewal offer even if local
-comparables are weaker; the tenant can accept or choose another home. Existing
-unexpired tenancies, binding reservations and stabilized withdrawal exemptions
-remain protected. A vacant unit with a below-cost proposal and genuinely below-cost
+comparables are weaker; the tenant can accept or choose another home. Version 0.28 protected unexpired tenancies and binding reservations and exempted stabilized units from withdrawal. A vacant unit with a below-cost proposal and genuinely below-cost
 market estimate can still withdraw, ceases paying maintenance, and can re-enter when
 its market estimate rises above cost.
 

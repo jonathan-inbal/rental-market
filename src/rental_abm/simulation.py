@@ -1,6 +1,7 @@
 """Monthly orchestration. Economics are injected via DecisionRules and RentPolicy."""
 from dataclasses import asdict, replace
 from collections import Counter
+from heapq import nsmallest
 from statistics import mean, median
 import math
 import hashlib
@@ -10,14 +11,13 @@ from .entities import PendingBuyout, PendingMove, Tenant, OutsideBenchmark, Rent
 from .decisions import make_rules
 from .decisions.interfaces import DecisionContext
 from .decisions.valuation import minimum_ask, annuity_factor
-from .decisions.utility import evaluate_utility, IncomeSensitiveUtility, log_housing_utility, is_income_budget
+from .decisions.utility import QualityCurve, IncomeSensitiveUtility, opening_income_ratios, evaluate_utility, is_income_budget, supports_log_rent_inverse
 from .decisions.valuation import FrozenForecast
-from functools import partial
 from .initialization import apply_stabilization_to_opening_city, load_city
 from .demographics import age_band, draw_tenants, census_spec, GROUPS
 from .maintenance import quality_factor, cost_at_quality, cost_with_inflated_base, review_rent_surcharges
-from .social_preferences import coethnic_share, coethnic_bonus, neighborhood_coethnic_bonus
-from .attachment import attachment_bonus, forecast_attachment, neighborhood_attachment_bonus
+from .social_preferences import coethnic_share, coethnic_bonus
+from .attachment import attachment_bonus, neighborhood_attachment_bonus
 from .market import market_snapshot, apartment_market_rent, withdrawal_market_support
 from .renovations import (renovation_options, renovation_reference_rents,
                           initialize_renovation_timing, renovation_eligible_month,
@@ -27,11 +27,12 @@ from .metrics import monthly_metrics
 from .reporting import property_report_inputs
 from .information import initialize_score, sample_size
 from .decisions.pricing import NeighborhoodPricing
-from .reserve import initialize_reserve, opening_price_diagnostics
+from .reserve import admit_reserve, assign_reservation_profit, initialize_reserve, opening_price_diagnostics
 from .landlord_appraisal import LandlordAppraisal
+from .landlord_profit import Value, annuity
 from .decisions.valuation import funded_annuity_bid, funded_profit_bid
-from .decisions.search import uniform_search
-from .suburbs_pricing import rent_ratio
+from .decisions.search import recalled_listings, reserve_at_notice, uniform_search
+from .suburbs_pricing import active_market_reference, rent_ratio, restore_market_price_flags
 from .listing_pressure import LocalInventory, discounted_months, predicted_wait
 from .opening_rent import opening_hold_months, opening_quote
 from .policies import make_policy
@@ -45,13 +46,19 @@ class Simulation:
         config.validate()
         self.config = config
         self.demographic_spec = census_spec(**config.economy.demographics)
-        self.city = city if city is not None else load_city(config)
-        if config.run.scenario == "stabilized_full" and any(not a.stabilized for a in self.city.physical_units()):
-            apply_stabilization_to_opening_city(self.city,1.,config.run.seed)
         self.standard_rules = rules is None
         self.rules = rules if rules is not None else make_rules(config)
+        self.city = city if city is not None else load_city(config, consumption=self.rules.consumption)
+        if config.run.scenario == "stabilized_full" and any(not a.stabilized for a in self.city.physical_units()):
+            apply_stabilization_to_opening_city(self.city,1.,config.run.seed)
+        elif (config.run.scenario == "buyout_reset_half" and self.city.month == 0
+              and (city is not None or config.run.initial_state_path)):
+            # A supplied opening city can have the designations of a different policy.
+            apply_stabilization_to_opening_city(self.city, config.run.initial_stabilized_share, config.run.seed)
         self.policy = policy if policy is not None else make_policy(config.run.scenario,
                             (config.economy.inflation_rate if config.economy.stabilized_cap_mode == "inflation" else config.economy.annual_cap), config.economy.review_interval)
+        if config.economy.suburbs_rent_index == "active_market_rents":
+            restore_market_price_flags(self.city, self.policy)
         streams = np.random.SeedSequence(config.run.seed).spawn(4)
         self.initialization_rng, self.search_rng, self.order_rng, self.immigration_rng = [np.random.default_rng(s) for s in streams]
         self.events = []
@@ -68,8 +75,11 @@ class Simulation:
         self.store = None
         self.transactions = Transactions(self.city, self.policy, self.emit, config.economy.monthly_discount_rate, config.economy.buyout_payout_months,
                                          withdrawal_rule=config.pricing.withdrawal_rule, consumption=self.rules.consumption,
+                                         stabilized_withdrawal_rule=config.pricing.stabilized_withdrawal_rule,
                                          vacancy_floor_months=config.pricing.vacancy_floor_months,
                                          vacancy_deadline_months=config.pricing.vacancy_deadline_months,
+                                         withdrawal_cooldown_months=config.pricing.withdrawal_cooldown_months,
+                                         seed=config.run.seed,
                                          renovation_tenancy=config.economy.renovation_tenancy,
                                          renovation_notice_required=config.economy.renewal_timing == "notice_and_expiry")
         for lease in self.city.leases.values():
@@ -85,6 +95,8 @@ class Simulation:
         initialize_commuting(self.city, config.economy, config.run.seed)
         initialize_renovation_timing(self.city, config.economy, config.run.seed)
         initialize_degradation_timing(self.city, config.economy, config.run.seed)
+        for unit in self.city.physical_units():
+            assign_reservation_profit(unit, config)
         for landlord in self.city.landlords.values():
             initialize_score(landlord, "landlord", config.economy, config.run.seed)
         for tenant in self.city.tenants.values():
@@ -96,6 +108,8 @@ class Simulation:
             if city is None and config.run.initialization == "matching":
                 self._initialize_market()
             self.city.initialization_complete = True
+            if self.city.leases:
+                self.city.quality_income_ratios = None
         if self.city.month == 0:
             for unit in self.city.available():
                 if unit.last_listing_month == 0 and unit.id not in self.city.posted_rents.get(0, {}):
@@ -121,7 +135,7 @@ class Simulation:
             self.city.initial_market_rents = [
                 RentalRecord(0, lease.tenant_id, unit_id, self.city.apartments[unit_id].neighborhood_id,
                              lease.rent, self.city.apartments[unit_id].quality,
-                             self.policy.regulated(self.city.apartments[unit_id]))
+                             self.policy.regulated(self.city.apartments[unit_id]), market_priced=lease.market_priced)
                 for unit_id, lease in self.city.leases.items()
             ]
         if self.appraisal and self.city.month == 0:
@@ -146,7 +160,9 @@ class Simulation:
                 t.departure_month = self.city.month
         self._archive_departures()
         if (config.economy.suburbs_pricing_mode == "median_ratio"
-                and self.city.suburbs_median_source in (None, "unavailable_hold")):
+                and (self.city.suburbs_median_source in (None, "unavailable_hold")
+                     or (config.economy.suburbs_rent_index == "active_market_rents"
+                         and self.city.month == 0))):
             self._update_suburbs_rent(force=True,emit=False)
         for t in self.city.tenants.values():
             if t.status == "resident":
@@ -167,9 +183,15 @@ class Simulation:
 
     def _initialize_preferences(self, tenant):
         """Draw once per identity, independently of search and replay RNG consumption."""
+        e = self.config.economy
+        if (tenant.quality_center_offset is None and e.quality_utility_rule == "centered"
+                and self.config.components.utility == "income_sensitive"):
+            # Also covers an imported household whose other tastes were already set.
+            key = f"quality-center:{self.config.run.seed}:{tenant.id}".encode()
+            seed = int.from_bytes(hashlib.sha256(key).digest()[:16], "big")
+            tenant.quality_center_offset = float(np.random.default_rng(seed).normal(0., e.quality_center_std))
         if tenant.preferences_initialized:
             return
-        e = self.config.economy
         digest = hashlib.sha256(f"preferences:{self.config.run.seed}:{tenant.id}".encode()).digest()
         rng = np.random.default_rng(int.from_bytes(digest[:16], "big"))
         sigma = e.preference_noise_std
@@ -237,9 +259,10 @@ class Simulation:
         occupancy = len(city.leases)/stock if stock else None
         old = self.outside_rent
         if e.suburbs_pricing_mode == "median_ratio":
-            rents=[lease.rent for aid,lease in city.leases.items()
-                   if not self.policy.regulated(city.apartments[aid])]
-            if e.suburbs_rent_index == "market_signings":
+            if e.suburbs_rent_index == "active_market_rents":
+                opening_rent = city.outside_benchmark.rent if e.outside_option_mode == "initial_average" else e.outside_rent
+                city.suburbs_pricing_median, city.suburbs_median_source = active_market_reference(city, opening_rent)
+            elif e.suburbs_rent_index == "market_signings":
                 if city.month == 0:
                     observations = [(lease.rent, city.apartments[aid].quality) for aid, lease in city.leases.items()]
                 else:
@@ -258,7 +281,7 @@ class Simulation:
                     city.suburbs_median_source = "opening_reference_rent"
                 else:
                     city.suburbs_median_source = "last_signing_index"
-            elif rents:
+            elif rents := [lease.rent for aid, lease in city.leases.items() if not self.policy.regulated(city.apartments[aid])]:
                 city.suburbs_pricing_median=median(rents)
                 city.suburbs_median_source="occupied_unregulated_leases"
             elif city.suburbs_median_source in ("occupied_unregulated_leases", "last_observed_unregulated_median"):
@@ -324,6 +347,15 @@ class Simulation:
             opening_income = (city.current_mean_income if final_opening else city.initial_mean_income) or self._source_mean_income
             reference_income = opening_income * (1 + economy.monthly_inflation_rate)**city.month
         city.utility_income_reference = reference_income
+        if isinstance(self.rules.utility, IncomeSensitiveUtility) and self.rules.utility.quality_curve:
+            if city.quality_income_ratios is None or (final_opening and not city.initialization_complete):
+                sample = resident_incomes if (final_opening or city.initialization_complete) else [
+                    t.income for t in city.immigration_templates]
+                city.quality_income_ratios = opening_income_ratios(sample)
+            if self.rules.utility.income_ratios != city.quality_income_ratios:
+                self.rules.utility.quality_curve = QualityCurve.from_settings(
+                    vars(economy), city.quality_income_ratios, city.commute_times)
+                self.rules.utility.income_ratios = city.quality_income_ratios
         for n in city.neighborhoods.values():
             incomes = incomes_by_neighborhood[n.id]
             n.mean_income = mean(incomes) if incomes else None
@@ -410,7 +442,9 @@ class Simulation:
             if a.renovation_end_month is None or a.renovation_end_month > self.city.month:
                 continue
             old = a.quality
-            quality = a.quality+a.renovation_quality_gain
+            quality = a.renovation_target if a.renovation_target is not None else a.quality+a.renovation_quality_gain
+            a.renovation_target = None
+            a.construction_upkeep = False
             a.operating_cost = cost_at_quality(a, quality, self.config.economy)
             a.quality = quality
             a.renovation_end_month = None
@@ -428,37 +462,40 @@ class Simulation:
         if not self.config.economy.renovation_enabled:
             return
         economy = self.config.economy
+        fixed = economy.renovation_cost_rule == "fixed"
         for aid, notice in list(self.city.renovation_notices.items()):
             if notice.start_month == self.city.month:
-                self.transactions.start_renovation(aid, notice.gain, notice.cost, notice.duration,
-                                                   economy.renovation_cooldown_months)
+                self.transactions.start_renovation(aid, notice.gain, notice.cost, notice.duration, economy.renovation_cooldown_months,
+                                                   full_target=notice.full_target, fixed_project=fixed)
         advance = economy.renewal_timing == "notice_and_expiry"
         owner_evidence = economy.renovation_evidence == "owner_comparables"
         references = self.project_pricing if owner_evidence else None
         if not (self.appraisal or owner_evidence):
             references = renovation_reference_rents(self.city, economy)
         snapshot = market_snapshot(self.city, self.config.pricing) if owner_evidence else None
-        candidates = [(option, a.id) for a in self.city.apartments.values()
+        stock = self.city.physical_units() if fixed else self.city.apartments.values()
+        candidates = [(option, a.id) for a in stock
                       if not opening_notices_only or a.id in self.city.leases
+                      if not self.transactions.in_withdrawal_cooldown(a)
                       for option in renovation_options(self.city, a, economy, self.policy, references, appraisal=self.appraisal,
                           stays_withdrawn=owner_evidence and a.withdrawn and self._reentry_evidence(a, snapshot)[1] <= self._reentry_threshold(a),
                           renewal_quote=self._renewal_quote(a, snapshot, at_expiry=not advance) if owner_evidence and
                           a.id in self.city.leases and a.next_review_month <= self.city.month + int(advance) else None)]
         # With several units per owner, fund the most lucrative affordable projects
         # first. Never borrow from this month's not-yet-received rent or escrow.
-        candidates.sort(key=lambda item: (-item[0].net_present_value, -item[0].monthly_gain,
+        candidates.sort(key=lambda item: (-(item[0].equivalent_monthly_gain if fixed else item[0].net_present_value), -item[0].monthly_gain,
                                           item[1], item[0].cost))
         for option, aid in candidates:
-            a = self.city.apartments[aid]
+            a = self.city.apartments.get(aid) or self.city.reserve_apartments[aid]
             if a.renovation_end_month is not None or aid in self.city.renovation_notices or self.city.landlords[a.owner_id].cash < option.cost:
                 continue
             if advance and aid in self.city.leases:
                 self.transactions.announce_renovation(aid, option.gain, option.cost, option.duration,
-                                                      economy.renovation_cooldown_months)
+                                                      economy.renovation_cooldown_months, full_target=option.full_target)
                 self.emit("renovation_valued", apartment_id=aid, start_month=self.city.month+1, **asdict(option))
             else:
                 self.transactions.start_renovation(aid, option.gain, option.cost, option.duration,
-                                                   economy.renovation_cooldown_months)
+                                                   economy.renovation_cooldown_months, full_target=option.full_target, fixed_project=fixed)
                 self.emit("renovation_valued", apartment_id=aid, **asdict(option))
 
     def _immigration(self):
@@ -619,47 +656,11 @@ class Simulation:
         raise ValueError(f"Could not initialize {target} willing city households in initial_selection_max_rounds; revise opening quotes or source-population preferences")
 
     def _initial_city_scores(self, tenant, options):
-        """Exact vectorized frozen valuation for ordinary stationary city options."""
-        u=self.rules.utility
-        legacy=isinstance(u,partial) and u.func is log_housing_utility
-        fast=(self.city.month==0 and type(self.rules.valuation) is FrozenForecast and is_income_budget(self.rules.consumption)
-              and not tenant.buyout_income_streams and (tenant.retirement_month is None or tenant.retirement_month == 0 or tenant.retirement_month >= self.config.economy.horizon) and (isinstance(u,IncomeSensitiveUtility) or legacy))
-        if not fast:
-            return np.array([self.value(tenant,aid,rent) for aid,rent in options])
-        units=[self.city.apartments[aid] for aid,rent in options]
-        neighborhoods = tuple(a.neighborhood_id for a in units)
-        attributes_by_neighborhood = {nid: self.city.neighborhoods[nid].attributes
-                                      for nid in dict.fromkeys(neighborhoods)}
-        rents=np.array([rent for aid,rent in options]);c=self.rules.consumption(tenant.income, rents)
-        quality=np.array([a.quality for a in units])
-        if isinstance(u,IncomeSensitiveUtility):
-            qw,aw=u.weights(tenant,tenant.income)
-            scores=u.spending_multiplier*(1-tenant.alpha)*np.log(np.maximum(c,np.finfo(float).tiny))
-            scores+=qw*np.maximum(0,np.log(quality/u.quality_floor))
-            for key,weight in aw.items():
-                attributes=np.array([attributes_by_neighborhood[nid].get(key,0) for nid in neighborhoods])
-                scores+=weight*np.maximum(0,attributes-u.attribute_floors.get(key,0))
-        else:
-            scores=u.keywords.get('spending_multiplier',1)*(1-tenant.alpha)*np.log(np.maximum(c,np.finfo(float).tiny))+tenant.alpha*np.log(quality)
-            for key,weight in tenant.theta.items():
-                scores+=weight*np.array([attributes_by_neighborhood[nid].get(key,0) for nid in neighborhoods])
-        e=self.config.economy
-        social_by_neighborhood = {
-            nid: neighborhood_coethnic_bonus(self.city, tenant, nid, e)
-            for nid in attributes_by_neighborhood
-        }
-        scores+=np.array([social_by_neighborhood[nid] for nid in neighborhoods])
-        if e.commuting_enabled and tenant.work_neighborhood_id is not None and tenant.retirement_month != 0:
-            minutes_by_neighborhood = {nid: self.city.commute_times[nid][tenant.work_neighborhood_id]
-                                       for nid in attributes_by_neighborhood}
-            minutes=np.array([minutes_by_neighborhood[nid] for nid in neighborhoods])
-            x=e.commute_utility_strength*minutes/60
-            reference=self.city.utility_income_reference
-            ratio=tenant.income/reference if reference and reference>0 else 1
-            scores-=(1-tenant.alpha)*(x/(1+x))*math.log1p(e.commute_income_sensitivity*ratio)
-        scores[c<=0]=-np.inf
-        future_attachment=sum(forecast_attachment(self.city,tenant,options[0][0],0,k,e)/(1+e.monthly_discount_rate)**(k+1) for k in range(e.horizon))
-        return scores*annuity_factor(e.horizon,e.monthly_discount_rate)+future_attachment
+        """Use the selected valuation for both opening matching and later search."""
+        valuation = self.rules.valuation
+        if self.city.month == 0 and type(valuation) is FrozenForecast and valuation.can_prepare(tenant):
+            return valuation.prepare(tenant, self.city, 0).opening_city_values(options)
+        return np.array([self.value(tenant, uid, rent) for uid, rent in options])
 
     def _visible_units(self, tenant, available, rng, *, complete_legacy_search=False):
         economy = self.config.economy
@@ -667,7 +668,7 @@ class Simulation:
         if economy.tenant_information_rule != "legacy":
             limit = sample_size(len(available), tenant.information_score)
         elif complete_legacy_search:
-            return sorted(available, key=lambda apartment: apartment.id)
+            limit = "all"
         return self.rules.search(available, limit, rng, context=DecisionContext(self.city, tenant.id, tenant.apartment_id))
 
     def _discover_initial_prices(self):
@@ -804,11 +805,16 @@ class Simulation:
 
     def _record_initial_market(self):
         city = self.city
-        city.initial_market_rents=[RentalRecord(0,l.tenant_id,aid,city.apartments[aid].neighborhood_id,l.rent,
-                                   city.apartments[aid].quality,self.policy.regulated(city.apartments[aid]),
-                                   market_priced=self.config.run.initial_population_mode == "city_choice" or
-                                   math.isinf(self.policy.maximum_legal_rent(city.apartments[aid], 0, new_lease=True)))
-                                   for aid,l in city.leases.items()]
+        city.initial_market_rents = []
+        for aid, lease in city.leases.items():
+            unit = city.apartments[aid]
+            market_priced = lease.market_priced
+            if self.config.economy.suburbs_rent_index != "active_market_rents":
+                # The historical signing index treated the common city-choice opening as freely priced.
+                market_priced = self.config.run.initial_population_mode == "city_choice" or math.isinf(
+                    self.policy.maximum_legal_rent(unit, 0, new_lease=True))
+            city.initial_market_rents.append(RentalRecord(0, lease.tenant_id, aid, unit.neighborhood_id,
+                lease.rent, unit.quality, self.policy.regulated(unit), market_priced=market_priced))
         for n in city.neighborhoods.values():
             samples=[r.rent/r.quality for r in city.initial_market_rents if r.neighborhood_id==n.id]
             if not samples:
@@ -937,7 +943,7 @@ class Simulation:
                 proposed_rent=max(proposed_rent,lease.rent)
             elif market_estimate+1e-8<cost:
                 return None
-        # Stabilized units must continue when the cap prevents recovering costs.
+        # A lawful renewal can be below cost. Vacant supply has its own loss decision.
         floor = min(cost, ceiling) if self.policy.regulated(apartment) else cost
         return min(ceiling, max(proposed_rent, floor))
 
@@ -976,10 +982,11 @@ class Simulation:
             apartment.next_review_month += self.policy.review_interval
             if lease:
                 lease.rent = rent
+                lease.market_priced = math.isinf(ceiling)
                 lease.next_review_month = apartment.next_review_month
                 city.renewal_history.append(RentalRecord(
                     city.month, lease.tenant_id, apartment.id, apartment.neighborhood_id, rent,
-                    apartment.quality, self.policy.regulated(apartment)))
+                    apartment.quality, self.policy.regulated(apartment), market_priced=lease.market_priced))
             self.emit("rent_review", apartment_id=apartment.id, old_rent=old, rent=rent,
                       occupied=lease is not None, regulated=self.policy.regulated(apartment),
                       operating_cost=apartment.operating_cost, legal_ceiling=ceiling,
@@ -1038,10 +1045,64 @@ class Simulation:
             assessment = self.appraisal.entry(unit)
             self.transactions.withdraw_apartment(unit.id,unit.asking_rent,"uninterrupted vacancy deadline",
                             pricing_market_estimate=self.appraisal.forecast(unit).evidence.base)
-            unit.withdrawn_profit_pv = assessment.gain
+            unit.withdrawn_profit_pv = assessment.gain if unit.reservation_profit_share is None else None
             self.emit("withdrawal_valued",apartment_id=unit.id,vacant_months=self.city.month-max(1,start),
                       rental_operating_pv=assessment.rental.net,alternative_pv=assessment.alternative_pv,
-                      reentry_reference_pv=assessment.gain)
+                      reentry_reference_pv=unit.withdrawn_profit_pv)
+
+    def _uses_vacant_loss_rule(self, unit):
+        return (unit.reservation_profit_share is not None or (self.config.pricing.stabilized_withdrawal_rule == "operating_loss"
+                and self.policy.regulated(unit)))
+
+    def _vacant_operation(self, unit, snapshot, *, release_in=0):
+        if self.appraisal:
+            return self.appraisal.vacant_operation(unit, release_in=release_in)
+        # Simple pricing configurations value their local rent estimate up to the legal cap.
+        market = self._market_estimate(unit, snapshot)
+        ceiling = self.policy.maximum_legal_rent(unit, self.city.month+release_in, new_lease=True)
+        horizon = self.config.pricing.opening_horizon_months
+        v = self.config.economy.monthly_discount_factor
+        if self.config.pricing.opening_rent_rule == "discounted_net_income":
+            inventory = LocalInventory(self.city.available(), self.city.month)
+            decision = self._opening_quote(unit, market, inventory, ceiling)
+            rent, receipts, expenses = decision.rent, decision.receipts_pv, decision.expenses_pv
+        else:
+            rent = min(market, ceiling)
+            receipts, expenses = rent*annuity(horizon,v), unit.operating_cost*annuity(horizon,v)
+        return Value(rent, v**release_in*receipts,
+                     v**release_in*expenses+unit.operating_cost*annuity(release_in,v),
+                     annuity(horizon+release_in,v), release_in, 0., 0.)
+
+    def _withdraw_if_operating_loss(self, unit, snapshot, *, release_in=0):
+        if not self.city.month or not self._uses_vacant_loss_rule(unit):
+            return False
+        forecast = self._vacant_operation(unit, snapshot, release_in=release_in)
+        hurdle = self.appraisal.required_profit(unit, forecast) if unit.reservation_profit_share is not None else None
+        if forecast.net >= (hurdle or 0.):
+            return False
+        market = self._market_estimate(unit, snapshot)
+        reference = self.appraisal.entry(unit).gain if self.appraisal and hurdle is None else None
+        reason = "vacant rental below reservation profit" if hurdle is not None else "expected operating loss on vacant rental"
+        self.transactions.withdraw_apartment(unit.id, forecast.rent, reason, required_profit_pv=hurdle,
+                                            market_estimate=market, pricing_market_estimate=market, expected_receipts_pv=forecast.receipts,
+                                            expected_expenses_pv=forecast.expenses)
+        unit.withdrawn_profit_pv = reference
+        return True
+
+    def _review_released_units(self, opening_leases, snapshot):
+        """An exit at expiry can release a home after listings close but before upkeep is paid."""
+        city = self.city
+        reserved = city.reserved_ids()
+        released = []
+        for uid in sorted(opening_leases - city.leases.keys() - reserved - city.renovation_notices.keys()):
+            unit = city.apartments[uid]
+            if (unit.on_market and unit.listing_start_month is None and unit.last_listing_month != city.month
+                    and self._uses_vacant_loss_rule(unit)):
+                released.append(unit)
+        if released and self.appraisal:
+            self.appraisal.refresh_occupied()
+        for unit in released:
+            self._withdraw_if_operating_loss(unit, snapshot, release_in=max(1,unit.available_from-city.month))
 
     def _withhold_quote(self,unit,forecast):
         month = self.city.month
@@ -1057,6 +1118,8 @@ class Simulation:
     def _price_with_appraisal(self,available):
         month,p = self.city.month,self.config.pricing
         for unit in available:
+            if self._withdraw_if_operating_loss(unit, None):
+                continue
             f = self.appraisal.forecast(unit)
             if f.quote_ceiling < f.floor:
                 self._withhold_quote(unit,f)
@@ -1091,6 +1154,10 @@ class Simulation:
             if unit.opening_expected_wait is not None:
                 audit.update(opening_expected_wait=unit.opening_expected_wait,
                              first_markdown_month=max(1,unit.listing_start_month)+opening_hold_months(unit.opening_expected_wait))
+            if f.vacancy_demand is not None:
+                d = f.vacancy_demand
+                audit.update(belief_reference_rent=d.anchor, belief_vacancy_gap=d.vacancy_gap,
+                             belief_lease_probability=float(d.probability(quote)))
             if f.model.tenancy:
                 audit["comparable_move_in_rent"]=f.evidence.new_lease_rent
             if p.occupied_rent_cap_multiple is not None:
@@ -1131,6 +1198,8 @@ class Simulation:
             inventory = LocalInventory((u for u in available if u.id not in due_for_withdrawal), month)
         for apartment in available:
             audit = {}
+            if self._withdraw_if_operating_loss(apartment, snapshot):
+                continue
             ceiling = self.policy.maximum_legal_rent(apartment, self.city.month, new_lease=True)
             previous = apartment.asking_rent
             market = self._market_estimate(apartment, snapshot)
@@ -1369,14 +1438,7 @@ class Simulation:
             if notice_search:
                 tenant.notice_listings = {unit.id: unit.listing_start_month for unit in visible}
             elif tenant.notice_listings is not None and (expiring or displaced):
-                fresh_ids = {unit.id for unit in visible}
-                memory = tenant.notice_listings
-                # A turnover, reentry or completed renovation gives a unit a new
-                # availability date. Opening vacancies can acquire their first
-                # listing clock between month-zero notice and month-one expiry.
-                recalled = [unit for unit in available if unit.id in memory and unit.id not in fresh_ids
-                            and unit.available_from < city.month
-                            and (memory[unit.id] is None or memory[unit.id] == unit.listing_start_month)]
+                recalled = recalled_listings(available, visible, tenant.notice_listings, city.month)
                 visible = [*visible, *recalled]
                 tenant.notice_listings = None
             options = []
@@ -1432,7 +1494,7 @@ class Simulation:
                     other = best_choice(0)
                     stay = max(stay, other[0]) if other else stay
             if notice_search:
-                ranked = sorted(scored_choices(0), key=choice_order)
+                ranked = nsmallest(2, scored_choices(0), key=choice_order)
                 best = ranked[0] if ranked else None
             else:
                 best = best_choice(bid)
@@ -1446,11 +1508,9 @@ class Simulation:
                 # Compare the favorite under a hypothetical higher rent with
                 # every alternative at its actual price, including the renewal.
                 runner_up = max(stay, ranked[1][0] if len(ranked) > 1 else -math.inf)
-                can_book = best is not None and best[2] is not None and best[0] > stay + e.utility_tolerance
-                margin_value = None
-                if can_book and math.isfinite(runner_up):
-                    margin_value = choice_value(best[2], best[3] + e.notice_rent_margin)
-                    can_book = margin_value > runner_up + e.utility_tolerance
+                can_book, margin_value = (reserve_at_notice(best[2], best[3], best[0], runner_up,
+                                          e.notice_rent_margin, e.utility_tolerance, choice_value)
+                                          if best else (False, None))
                 self.emit("notice_search_decided", tenant_id=tid, reserve=can_book,
                           favorite_id=best[2] if best else None, runner_up_value=runner_up,
                           rent_margin=e.notice_rent_margin, value_at_margin=margin_value)
@@ -1584,7 +1644,7 @@ class Simulation:
                 city.landlords[a.owner_id].cash += rent
                 self.emit("rent_paid", tenant_id=tenant.id, apartment_id=a.id, landlord_id=a.owner_id, amount=rent)
         for apartment in city.apartments.values():
-            if not apartment.on_market:
+            if not apartment.upkeep_due:
                 continue
             city.landlords[apartment.owner_id].cash -= apartment.operating_cost
             self.emit("operating_cost_paid", apartment_id=apartment.id,
@@ -1598,6 +1658,8 @@ class Simulation:
         return estimate, estimate
 
     def _alternative_use_value(self, unit):
+        if unit.reservation_profit_share is not None:
+            return unit.reservation_profit
         return unit.reserve_value * (1 + self.config.economy.monthly_inflation_rate)**self.city.month
 
     def _vacancy_floor(self, unit):
@@ -1606,6 +1668,11 @@ class Simulation:
             floor = max(floor, unit.operating_cost + self._alternative_use_value(unit))
         return floor
 
+    def _supports_operation(self, unit, snapshot):
+        operating = self._vacant_operation(unit, snapshot)
+        hurdle = self.appraisal.required_profit(unit, operating) if self.appraisal else 0.
+        return operating.net >= hurdle
+
     def _activate_reserve(self, snapshot):
         city = self.city
         for unit in list(city.reserve_apartments.values()):
@@ -1613,11 +1680,13 @@ class Simulation:
             audit = {}
             if self.appraisal:
                 decision = self.appraisal.entry(unit)
-                if not decision.observed or decision.gain <= 0:
+                if not decision.observed or (decision.gain < 0. if unit.reservation_profit_share is not None else decision.gain <= 0.):
                     continue
                 attainable = decision.rental.rent
                 audit.update(rental_operating_pv=decision.rental.net,alternative_pv=decision.alternative_pv,
-                             incremental_profit_pv=decision.gain,valuation_months=self.config.pricing.reserve_horizon_months)
+                             incremental_profit_pv=decision.gain,valuation_months=decision.rental.valuation_months or (
+                                 self.config.pricing.opening_horizon_months if unit.reservation_profit_share is not None
+                                 else self.config.pricing.reserve_horizon_months))
             else:
                 pricing = self.rules.pricing
                 if isinstance(pricing, NeighborhoodPricing) and not pricing.observations(city, unit):
@@ -1627,14 +1696,16 @@ class Simulation:
                 attainable = min(estimate, ceiling)
                 if attainable - unit.operating_cost <= value:
                     continue
-            del city.reserve_apartments[unit.id]
-            city.apartments[unit.id] = unit
-            city.landlords[unit.owner_id].apartment_ids.append(unit.id)
-            unit.reserve_first_entry_month = unit.available_from = city.month
-            unit.next_review_month = city.month + self.policy.review_interval
+            if unit.reservation_profit_share is None and self._uses_vacant_loss_rule(unit) and not self._supports_operation(unit, snapshot):
+                continue  # Admission would immediately produce an operating-loss withdrawal.
+            if unit.reservation_profit_share is None:
+                audit["alternative_use_value"] = value
+            else:
+                audit.update(reservation_profit=value, required_profit_pv=decision.alternative_pv)
+            admit_reserve(city, unit, self.policy.review_interval)
             self.emit("reserve_activated", apartment_id=unit.id, landlord_id=unit.owner_id,
                       neighborhood_id=unit.neighborhood_id, attainable_rent=attainable,
-                      operating_cost=unit.operating_cost, alternative_use_value=value, **audit)
+                      operating_cost=unit.operating_cost, **audit)
 
     def _reentry_threshold(self, unit):
         if self.config.pricing.withdrawal_rule != "vacancy_clock":
@@ -1644,20 +1715,25 @@ class Simulation:
 
     def _reactivate_withdrawn(self, snapshot):
         for apartment in self.city.apartments.values():
-            if not apartment.withdrawn:
+            if not apartment.withdrawn or self.transactions.in_withdrawal_cooldown(apartment):
+                continue
+            if apartment.withdrawn_month == self.city.month and (self.appraisal or self._uses_vacant_loss_rule(apartment)):
                 continue
             if self.appraisal:
-                if apartment.withdrawn_month == self.city.month:
-                    continue
                 decision = self.appraisal.entry(apartment)
                 if not decision.observed:
                     continue
                 reference = apartment.withdrawn_profit_pv
-                reenter = decision.gain > max(0., reference or 0.)
-                apartment.withdrawn_profit_pv = decision.gain if reference is None else min(reference,decision.gain)
+                if apartment.reservation_profit_share is not None:
+                    reenter = decision.gain >= 0.
+                else:
+                    reenter = decision.gain > max(0., reference or 0.)
+                    apartment.withdrawn_profit_pv = decision.gain if reference is None else min(reference,decision.gain)
                 market = transaction_market = self.appraisal.forecast(apartment).evidence.base
-                audit = dict(rental_operating_pv=decision.rental.net,alternative_pv=decision.alternative_pv,
-                             incremental_profit_pv=decision.gain,prior_reference_pv=reference)
+                audit = dict(rental_operating_pv=decision.rental.net, alternative_pv=decision.alternative_pv,
+                             incremental_profit_pv=decision.gain, prior_reference_pv=reference)
+                if apartment.reservation_profit_share is not None:
+                    audit.update(reservation_profit=apartment.reservation_profit, required_profit_pv=decision.alternative_pv)
             else:
                 transaction_market, market = self._reentry_evidence(apartment, snapshot)
                 threshold = self._reentry_threshold(apartment)
@@ -1665,14 +1741,18 @@ class Simulation:
                     apartment.withdrawn_market_estimate = min(market, apartment.withdrawn_market_estimate)
                 reenter = market > threshold
                 audit = {}
+            if reenter and apartment.reservation_profit_share is None and self._uses_vacant_loss_rule(apartment):
+                reenter = self._supports_operation(apartment, snapshot)
             if reenter:
                 apartment.withdrawn_profit_pv = apartment.withdrawn_month = None
+                apartment.earliest_reentry_month = None
                 apartment.withdrawn_market_estimate = None
                 apartment.withdrawn = False
                 apartment.available_from = self.city.month
                 apartment.asking_rent = 0.0
                 apartment.last_listing_month = None
-                apartment.next_review_month = self.city.month + self.policy.review_interval
+                if not (self.policy.regulated(apartment) and self._uses_vacant_loss_rule(apartment)):
+                    apartment.next_review_month = self.city.month + self.policy.review_interval
                 self.emit("apartment_reentered", apartment_id=apartment.id,
                           market_estimate=market, pricing_market_estimate=transaction_market,
                           operating_cost=apartment.operating_cost, **audit)
@@ -1698,7 +1778,8 @@ class Simulation:
                     age_band=None if tenant.head_age is None else age_band(tenant.age_at(month)),
                     immigration_source_id=tenant.immigration_source_id,
                     apartment_id=tenant.apartment_id, income=tenant.income_at(month),
-                    suburbs_affinity=tenant.suburbs_affinity,
+                    apartment_quality=city.apartments[tenant.apartment_id].quality if tenant.apartment_id else None,
+                    quality_center_offset=tenant.quality_center_offset, suburbs_affinity=tenant.suburbs_affinity,
                     coethnic_preference=tenant.coethnic_preference,
                     coethnic_share=coethnic_share(city,tenant,tenant.apartment_id,self.config.economy),
                     coethnic_utility_bonus=flow.get("coethnic_utility_bonus",0.0),
@@ -1739,6 +1820,7 @@ class Simulation:
                 self._ordinary_choices(set(city.tenants) - notices.keys(), snapshot=opening,
                                        renewal_quotes={}, notices=notices)
         city.month += 1
+        opening_leases = set(city.leases)
         if self.appraisal:
             self.appraisal.begin_month()
         self.events = []
@@ -1774,7 +1856,15 @@ class Simulation:
         notices = self._renewal_notices(snapshot, moved) if notice_mode else None
         self._update_suburbs_rent()
         offers = self._buyouts(snapshot, moved, renewals)
+        beliefs = self.appraisal.beliefs if self.appraisal else None
+        if beliefs:
+            observations = beliefs.observe()
         self._ordinary_choices(moved, offers, snapshot, renewals, notices=notices)
+        if beliefs:
+            for row in beliefs.settle(observations):
+                if self.store:
+                    self.store.append("landlord_learning.csv", row)
+        self._review_released_units(opening_leases, snapshot)
         if city.displaced_sources:
             raise RuntimeError("Households displaced by withdrawal must be processed in the same month")
         self._archive_departures()
@@ -1838,7 +1928,8 @@ class Simulation:
                               estimated_market_rent=self._market_estimate(a, snapshot),
                               next_review_month=a.next_review_month, available_from=a.available_from,
                               reserved=a.id in reserved, withdrawn=a.withdrawn, state=a.state,
-                              reserve_value=a.reserve_value, reserve_first_entry_month=a.reserve_first_entry_month,
+                              reserve_value=a.reserve_value, reservation_profit=a.reservation_profit, reservation_profit_share=a.reservation_profit_share,
+                              reserve_stock=a.is_reserve, renovation_target=a.renovation_target, reserve_first_entry_month=a.reserve_first_entry_month,
                               reserve_first_lease_month=a.reserve_first_lease_month,
                               renovation_end_month=a.renovation_end_month,
                               last_renovation_month=a.last_renovation_month,
@@ -1850,11 +1941,11 @@ class Simulation:
                               initial_wear_age_months=a.initial_wear_age_months,
                               next_degradation_month=(wear_clock_origin(a) + self.config.economy.degradation_interval_months
                                                       if self.config.economy.degradation_enabled else None),
-                              maintenance_paid=a.operating_cost if a.on_market and not initial else 0.0))
+                              maintenance_paid=a.operating_cost if a.upkeep_due and not initial else 0.0))
         for landlord in city.landlords.values():
             aid = landlord.apartment_ids
             rental = sum(rents_by_owner[landlord.id]) if not initial else 0.0
-            costs = sum(city.apartments[a].operating_cost for a in aid if city.apartments[a].on_market) if not initial else 0.0
+            costs = sum(city.apartments[a].operating_cost for a in aid if city.apartments[a].upkeep_due) if not initial else 0.0
             construction = sum(renovation_costs[landlord.id])
             buyouts = sum(buyout_payments[landlord.id])
             turnover = sum(turnover_costs[landlord.id])
@@ -1863,7 +1954,7 @@ class Simulation:
                               unactivated_reserve_rights=remaining_rights[landlord.id],
                               information_score=landlord.information_score,
                               cash=landlord.cash, owned_count=len(aid), work_neighborhood_id=landlord.work_neighborhood_id, gross_rental_income=rental,
-                              rent_assessment=sum(city.apartments[a].maintenance_rent_surcharge for a in aid if city.apartments[a].on_market) if not initial else 0.,
+                              rent_assessment=sum(city.apartments[a].maintenance_rent_surcharge for a in aid if city.apartments[a].upkeep_due) if not initial else 0.,
                               operating_costs=costs, operating_profit=rental-costs,
                               renovation_costs=construction, buyout_payments=buyouts, turnover_costs=turnover,
                               total_expenses=expenses, net_income_after_expenses=rental-expenses,
@@ -1882,13 +1973,14 @@ class Simulation:
         write_json(self.store.path / "initialization_diagnostics.json",diagnostics)
         self.store.manifest["initialization_diagnostics"]="initialization_diagnostics.json"
         self.store.ensure_table("initial_tenants.csv",["tenant_id","demographic_group","head_age","base_income",
-                                "suburbs_affinity","apartment_id","neighborhood_id","quality","rent","maintenance",
+                                "suburbs_affinity","quality_center_offset","apartment_id","neighborhood_id","quality","rent","maintenance",
                                 "initial_term_months","city_continuation_value","suburbs_continuation_value",
                                 "information_score"])
         for aid,lease in self.city.leases.items():
             t=self.city.tenants[lease.tenant_id];a=self.city.apartments[aid]
             self.store.append("initial_tenants.csv",dict(tenant_id=t.id,demographic_group=t.demographic_group,
                 head_age=t.age_at(0),base_income=t.income,suburbs_affinity=t.suburbs_affinity,apartment_id=aid,
+                quality_center_offset=t.quality_center_offset,
                 neighborhood_id=a.neighborhood_id,quality=a.quality,rent=lease.rent,maintenance=a.operating_cost,
                 initial_term_months=lease.next_review_month,city_continuation_value=self.current_value(t),
                 suburbs_continuation_value=self.value(t,None,self.outside_rent),
@@ -1923,8 +2015,7 @@ class Simulation:
             self.store.finish(self.city, "rendering")
             try:
                 scored_in_calibration = False
-                if (self.standard_rules and self.config.components.consumption == "income_budget"
-                        and self.config.components.utility in ("log_housing", "income_sensitive")):
+                if self.standard_rules and supports_log_rent_inverse(self.config.components):
                     from .welfare import save_welfare
                     write_json(self.store.path / "welfare_totals.json", save_welfare(self.store.path, self.config))
                     if self.config.economy.utility_quality_reference is not None:

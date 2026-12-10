@@ -1,9 +1,10 @@
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import lru_cache
 import math
 import numpy as np
 from scipy.optimize import brentq
-from .utility import evaluate_utility, IncomeSensitiveUtility, is_income_budget, log_housing_utility
+from .interfaces import DecisionContext
+from .utility import evaluate_utility, is_income_budget, prepared_terms, supports_prepared_utility
 from ..entities import Tenant
 from ..commuting import commute_penalty
 from ..attachment import forecast_attachment, initial_tenures, tenure_bonus
@@ -46,8 +47,7 @@ class FrozenForecast:
 
     def can_prepare(self, tenant):
         return (type(tenant) is Tenant and is_income_budget(self.consumption)
-                and (type(self.utility) is IncomeSensitiveUtility
-                     or (type(self.utility) is partial and self.utility.func is log_housing_utility)))
+                and supports_prepared_utility(self.utility))
 
     def prepare(self, tenant, city, start_month):
         return PreparedForecast(self, tenant, city, start_month)
@@ -91,9 +91,8 @@ def discount_denominators(horizon, monthly_rate):
 class PreparedForecast:
     """Reuse inputs while comparing options in one unchanged decision context.
 
-    Income is constant between known payment boundaries. The built-in utility
-    and commute terms need evaluating only at those boundaries; attachment and
-    the discounted sum still use the original month-by-month arithmetic.
+    Retirement, moving-cost expiry and payment boundaries divide the horizon
+    into constant-income periods. Attachment still accrues every month.
     """
 
     def __init__(self, forecast, tenant, city, start_month):
@@ -102,6 +101,7 @@ class PreparedForecast:
         self.city = city
         self.start_month = start_month
         self.economy = forecast.economy
+        self.uses_builtin_terms = forecast.can_prepare(tenant)
         self.rate = self.economy.monthly_discount_rate
         self.discounts = discount_denominators(self.economy.horizon, self.rate)
         self.attachment_paths = {}
@@ -148,6 +148,10 @@ class PreparedForecast:
         return self.attachment_paths[tenures]
 
     def __call__(self, rent, quality, attributes, apartment_id, transfer=0.0):
+        if not self.uses_builtin_terms:
+            context = DecisionContext(self.city, self.tenant.id, apartment_id) if self.city is not None else None
+            return self.forecast(self.tenant, rent, quality, attributes, transfer=transfer,
+                                 start_month=self.start_month, context=context)
         surcharge = self.move_surcharge if apartment_id != self.home else 0.0
         periods = self._income_periods(transfer, surcharge)
         tenant, city, economy = self.tenant, self.city, self.economy
@@ -166,40 +170,67 @@ class PreparedForecast:
                 value += period_utility / self.discounts[offset]
         return value
 
-    def vacant_unit_values(self, options, transfer=0.0):
-        """Batch the discounted sum across visible vacant city units.
+    def opening_city_values(self, options):
+        """Opening menus can include an incumbent with separate home attachment."""
+        home = self.tenant.apartment_id
+        # Month-zero city generation gives all homes zero tenure. Imported
+        # cities can carry older leases and a different attachment to the home.
+        if home is None or initial_tenures(self.city, self.tenant, home, self.start_month)[0] == 0:
+            return self.vacant_unit_values(options, opening=True)
+        result = np.empty(len(options))
+        vacancies, positions = [], []
+        for pos, (uid, rent) in enumerate(options):
+            if uid == home:
+                unit = self.city.apartments[uid]
+                attrs = self.city.neighborhoods[unit.neighborhood_id].attributes
+                result[pos] = self(rent, unit.quality, attrs, uid)
+            else:
+                vacancies.append((uid, rent))
+                positions.append(pos)
+        result[positions] = self.vacant_unit_values(vacancies, opening=True)
+        return result
 
-        Each option still uses scalar utility and the same arithmetic order
-        over months. Vacant destinations all start with zero tenure.
-        """
-        city, tenant, economy = self.city, self.tenant, self.economy
-        units = [city.apartments[unit_id] for unit_id, rent in options]
-        representative = {unit.neighborhood_id: unit.id for unit in units}
-        social = {key: coethnic_bonus(city, tenant, unit_id, economy)
-                  for key, unit_id in representative.items()}
-        if not units:
+    def vacant_unit_values(self, options, transfer=0.0, *, opening=False):
+        """Evaluate a menu with common income and neighborhood-specific amenities."""
+        if not options:
             return np.empty(0)
-        attachment = self._attachment(None)
-        if economy.neighborhood_attachment_max_bonus:
-            paths = {nid: self._attachment(uid) for nid, uid in representative.items()}
-            attachment = np.asarray([paths[u.neighborhood_id] for u in units]).T
-        attributes = {key: city.neighborhoods[key].attributes for key in representative}
-        result = np.zeros(len(options), dtype=float)
-        feasible = np.ones(len(options), dtype=bool)
-        for lower, upper, income, expense in self._income_periods(transfer, self.move_surcharge):
-            penalty = {key: commute_penalty(city, tenant, unit_id, income, economy, self.start_month + lower)
-                       for key, unit_id in representative.items()}
-            utility = np.fromiter(
-                (evaluate_utility(self.forecast.utility, tenant,
-                                  moving_utility_consumption(self.forecast.consumption(income, rent), expense), unit.quality,
-                                  attributes[unit.neighborhood_id], income)
-                 - penalty[unit.neighborhood_id] + social[unit.neighborhood_id]
-                 for (_, rent), unit in zip(options, units)), dtype=float, count=len(options))
-            feasible &= np.isfinite(utility)
-            utility[~feasible] = 0.0
+        city, tenant, economy = self.city, self.tenant, self.economy
+        if not self.uses_builtin_terms:
+            # Programmatic callers can request a batch for a custom rule. Only
+            # the built-in budgets and preferences support the array formula.
+            values = []
+            for uid, rent in options:
+                unit = city.apartments[uid]
+                values.append(self(rent, unit.quality, city.neighborhoods[unit.neighborhood_id].attributes, uid, transfer))
+            return np.asarray(values)
+        units = [city.apartments[uid] for uid, _ in options]
+        rents = np.array([rent for _, rent in options])
+        qualities = np.array([unit.quality for unit in units])
+        representatives = {unit.neighborhood_id: unit.id for unit in units}
+        area_index = {nid: i for i, nid in enumerate(representatives)}
+        area = np.array([area_index[unit.neighborhood_id] for unit in units])
+        social = np.array([coethnic_bonus(city, tenant, uid, economy) for uid in representatives.values()])
+        paths = [self._attachment(uid) for uid in representatives.values()]
+        shared_path = all(path is paths[0] for path in paths)
+        local_paths = None if shared_path else np.asarray(paths)
+        result = np.zeros(len(options))
+        periods = self._income_periods(transfer, self.move_surcharge)
+        for lower, upper, income, expense in periods:
+            terms = prepared_terms(self.forecast.utility, tenant, income)
+            amenities = np.array([terms.amenity(city.neighborhoods[nid].attributes) for nid in representatives])
+            penalty = np.array([commute_penalty(city, tenant, uid, income, economy, self.start_month + lower)
+                                for uid in representatives.values()])
+            spending = moving_utility_consumption(self.forecast.consumption(income, rents), expense)
+            flow = terms.score_options(spending, qualities, amenities[area]) - penalty[area] + social[area]
+            if opening and len(periods) == 1 and shared_path:
+                # All options at city generation share their attachment path.
+                # Constant flow can be discounted as an annuity.
+                attachment = sum(bonus / discount for bonus, discount in zip(paths[0], self.discounts))
+                return flow * annuity_factor(economy.horizon, self.rate) + attachment
             for offset in range(lower, upper):
-                result += (utility + attachment[offset]) / self.discounts[offset]
-        return np.where(feasible & np.isfinite(result), result, -np.inf)
+                bonus = paths[0][offset] if shared_path else local_paths[area, offset]
+                result += (flow + bonus) / self.discounts[offset]
+        return np.where(np.isfinite(result), result, -np.inf)
 
 
 def annuity_payment(payment: float, months: int, monthly_rate: float) -> float:
@@ -216,6 +247,10 @@ def minimum_ask(value_of_payment, stay_value, bid, tolerance=1e-7):
     None means no acceptable payment <= bid. A -inf stay value accepts the first
     feasible offer (used only for forced-move cases).
     """
+    # Bracketing and Brent's method revisit the same endpoints. A payment
+    # value is deterministic for this tenant, destination and negotiation.
+    value_of_payment = lru_cache(maxsize=None)(value_of_payment)
+    bid = float(bid)
     lower = 0.0
     if bid < lower or not math.isfinite(value_of_payment(bid)):
         return None

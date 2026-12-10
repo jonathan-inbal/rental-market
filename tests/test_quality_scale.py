@@ -47,8 +47,8 @@ class QualityScaleTests(unittest.TestCase):
             self.assertGreater(max(qualities), 6.95)
             self.assertAlmostEqual(sum(qualities)/len(qualities), 5, delta=.15)
             for unit, quality in zip(units, qualities):
-                self.assertAlmostEqual(float(unit["operating_cost"]), 200*(.75+.5*quality))
-                self.assertAlmostEqual(float(unit["last_rent"]), 5*float(unit["operating_cost"]))
+                self.assertAlmostEqual(float(unit["operating_cost"]), 495. if quality == 3. else 450.)
+                self.assertAlmostEqual(float(unit["last_rent"]), 2*float(unit["operating_cost"]))
 
     def test_only_full_upgrades_that_fit_ten_point_limit_are_offered(self):
         cfg=config('free_market',renovation_enabled=True,minimum_quality=1,maximum_quality=10)

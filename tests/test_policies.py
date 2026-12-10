@@ -6,6 +6,33 @@ from rental_abm.entities import RentalRecord
 
 
 class PolicyTests(unittest.TestCase):
+    def test_half_buyout_policy_shares_designated_units_and_uses_existing_rules(self):
+        from dataclasses import replace
+        from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
+        from rental_abm.initialization import apply_stabilization_to_opening_city, load_city
+        from rental_abm.reserve import initialize_reserve
+
+        cfg = load_config(DEFAULT_CONFIG_PATH)
+        run = replace(cfg.run, scenario="buyout_reset_half", initial_stabilized_share=1.)
+        self.assertEqual(run.initial_stabilized_share, .5)
+        cfg = replace(cfg, run=run)
+        city = load_city(cfg)
+        initialize_reserve(city, cfg)
+        def designated(stock):
+            return {key for key, unit in stock.items() if unit.stabilized}
+        rentals, reserves = designated(city.apartments), designated(city.reserve_apartments)
+        self.assertEqual((len(rentals), len(reserves)), (450, 450))
+        apply_stabilization_to_opening_city(city, .5, run.seed)
+        self.assertEqual((designated(city.apartments), designated(city.reserve_apartments)), (rentals, reserves))
+        policy = make_policy(run.scenario, 0.)
+        self.assertIs(type(policy), type(make_policy("buyout_reset", 0.)))
+        covered = next(unit for unit in city.apartments.values() if unit.stabilized)
+        market = next(unit for unit in city.apartments.values() if not unit.stabilized)
+        self.assertTrue(policy.buyout_allowed(covered))
+        self.assertFalse(policy.buyout_allowed(market))
+        self.assertEqual(policy.maximum_legal_rent(covered, 1, new_lease=False), covered.last_rent)
+        self.assertEqual(policy.maximum_legal_rent(covered, 1, new_lease=True), float("inf"))
+
     def test_cap_and_reset_rules(self):
         a = Simulation(config()).city.apartments["A1"]
         cap = make_policy("stabilized", .02)

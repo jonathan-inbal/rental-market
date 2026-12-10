@@ -43,6 +43,7 @@ class SuburbsRatioTests(unittest.TestCase):
             with self.subTest(config=path.name):
                 economy = load_config(path).economy
                 self.assertEqual(economy.suburbs_occupancy_base, "all_units")
+                self.assertEqual(economy.suburbs_rent_index, "active_market_rents")
                 self.assertEqual(economy.suburbs_pricing_mode, "median_ratio")
                 self.assertFalse(economy.suburbs_maintenance_floor_enabled)
         s = self.simulation(suburbs_occupancy_base="all_units")
@@ -69,11 +70,11 @@ class SuburbsRatioTests(unittest.TestCase):
         del s.city.leases['A3'];t.apartment_id=None;t.status='prospect'
         s.city.month=1;s._update_suburbs_rent()
         self.assertEqual(s.city.suburbs_pricing_median,1800)
-        self.assertEqual(s.city.suburbs_median_source,'last_observed_unregulated_median')
+        self.assertEqual(s.city.suburbs_median_source,'last_active_market_median')
         self.assertAlmostEqual(s.outside_rent,1800*rent_ratio(2/6,s.config.economy))
 
     def test_fully_stabilized_city_has_an_occupancy_adjusted_quote(self):
-        cfg=config('stabilized',suburbs_pricing_mode='median_ratio')
+        cfg=config('stabilized',suburbs_pricing_mode='median_ratio',suburbs_rent_index='occupied_contracts')
         from rental_abm.initialization import load_city
         city=load_city(cfg)
         for a in city.apartments.values():a.stabilized=True
@@ -90,6 +91,60 @@ class SuburbsRatioTests(unittest.TestCase):
         s.city.month=2;s._update_suburbs_rent()
         self.assertEqual(s.outside_rent,1500*5)
         self.assertEqual(s.city.suburbs_median_source,'last_city_rent_reference')
+
+    def test_active_rents_count_each_current_market_contract_once_until_capped_renewal(self):
+        s = self.simulation()
+        city = s.city
+        city.month = 1
+        s.transactions.move("T1", "A4", 1050.)  # A freely priced vacancy reset in a regulated unit.
+        self.assertTrue(city.leases["A4"].market_priced)
+        city.month = 30
+        city.apartments["A4"].quality = 2.
+        city.post_listing(city.apartments["A6"], 9000.)
+        s._update_suburbs_rent()
+        self.assertEqual(city.suburbs_pricing_median, (1050. + 1800.) / 2)
+        s.transactions.renew("A4", 1050.)  # Same dollars, now set by a capped renewal.
+        s.transactions.renew("A3", 1700.)
+        self.assertFalse(city.leases["A4"].market_priced)
+        self.assertTrue(city.leases["A3"].market_priced)
+        city.month += 1
+        s._update_suburbs_rent()
+        self.assertEqual(city.suburbs_pricing_median, 1700.)
+
+    def test_empty_active_market_and_restored_vacancy_reset(self):
+        from rental_abm.entities import RentalRecord
+        from rental_abm.initialization import load_city
+
+        cfg = config("stabilized_full", suburbs_pricing_mode="median_ratio")
+        city = load_city(cfg)
+        s = Simulation(cfg, city=city)
+        self.assertEqual((city.suburbs_pricing_median, city.suburbs_median_source),
+                         (cfg.economy.outside_rent, "opening_reference_rent"))
+        # Older snapshots can identify an active market signing even after regulation starts.
+        city.leases["A1"].market_priced = None
+        city.initial_market_rents = [RentalRecord(0, "T1", "A1", "N1", 600., 1., True, market_priced=True)]
+        s = Simulation(cfg, city=city)
+        self.assertEqual((city.suburbs_pricing_median, city.suburbs_median_source), (600., "active_market_rents"))
+        city.month = 2
+        s.transactions.renew("A1", 600.)
+        s._update_suburbs_rent()
+        self.assertEqual((city.suburbs_pricing_median, city.suburbs_median_source), (600., "last_active_market_median"))
+
+    def test_first_reserve_contract_qualifies_under_perpetual_stabilization(self):
+        s = Simulation(config("stabilized_full", suburbs_pricing_mode="median_ratio"))
+        city = s.city
+        unit = city.apartments["A4"]
+        unit.reserve_stock = True
+        unit.reserve_first_entry_month = city.month = 1
+        s.transactions.move("T1", unit.id, 1600.)
+        s._update_suburbs_rent()
+        self.assertEqual(city.suburbs_pricing_median, 1600.)
+        s.transactions.move("T1", None, s.outside_rent)
+        city.month += 1
+        s.transactions.move("T2", unit.id, 1500.)
+        s._update_suburbs_rent()
+        self.assertFalse(city.leases[unit.id].market_priced)
+        self.assertEqual((city.suburbs_pricing_median, city.suburbs_median_source), (1600., "last_active_market_median"))
 
     def test_invalid_parameter_order_is_rejected(self):
         for kw in ({'suburbs_ratio_max':1},{'suburbs_ratio_min':.7},

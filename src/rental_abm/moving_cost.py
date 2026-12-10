@@ -1,4 +1,5 @@
 """A household's estimated moving expense, used only in choice forecasts."""
+import numpy as np
 
 
 def move_surcharge(city, tenant, economy):
@@ -13,6 +14,8 @@ def move_surcharge(city, tenant, economy):
 
 def moving_utility_consumption(consumption, surcharge):
     """Subtract the imputed expense while preserving the actual rent budget."""
-    if surcharge and consumption > 0:
-        return max(consumption - surcharge, consumption * 1e-9)
-    return consumption
+    if not surcharge:
+        return consumption
+    if isinstance(consumption, np.ndarray):
+        return np.where(consumption > 0, np.maximum(consumption - surcharge, consumption * 1e-9), consumption)
+    return max(consumption - surcharge, consumption * 1e-9) if consumption > 0 else consumption

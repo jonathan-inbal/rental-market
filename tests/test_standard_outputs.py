@@ -12,6 +12,78 @@ from common import ROOT, config, Simulation
 
 
 class StandardOutputTests(unittest.TestCase):
+    def test_buffered_histories_are_visible_at_monthly_checkpoint(self):
+        from rental_abm.initialization import load_city
+        from rental_abm.storage import RunStore
+
+        cfg = config()
+        city = load_city(cfg)
+        with TemporaryDirectory() as folder:
+            store = RunStore(cfg, output_dir=folder)
+            try:
+                store.emit({"event": "sample_observed", "month": 1})
+                store.append("sample.csv", {"month": 1, "amount": 20})
+                store.checkpoint(1, {"occupied_count": 1, "new_lease_count": 0, "buyouts_completed": 0})
+                self.assertEqual(json.loads((store.path / "events.jsonl").read_text()),
+                                 {"event_id": 1, "event": "sample_observed", "month": 1})
+                with (store.path / "sample.csv").open() as handle:
+                    self.assertEqual(list(csv.DictReader(handle)), [{"month": "1", "amount": "20"}])
+            finally:
+                store.finish(city)
+
+    def test_default_comparison_preset_and_explicit_overrides(self):
+        from scripts.run_experiments import parse_experiment_args
+        expected = {"free_market": 0., "stabilized": .5, "buyout_reset": 1., "buyout_reset_half": .5, "stabilized_full": 1.}
+
+        for argv in ([], ["--workers", "1", "--save-dir", "elsewhere"]):
+            _, args, standard = parse_experiment_args(argv)
+            self.assertTrue(standard)
+            self.assertEqual(args.policy_shares, expected)
+            self.assertEqual(args.scenarios, list(expected))
+            self.assertEqual((args.immigration_rate, args.months, args.seed, args.vacancy_belief_rule),
+                             (.07, 360, 73129, "adaptive_heuristic"))
+        _, args, standard = parse_experiment_args(["--standard-test", "--months", "480"])
+        self.assertTrue(standard)
+        self.assertEqual(args.policy_shares, expected)
+        self.assertEqual(args.months, 480)
+        _, args, standard = parse_experiment_args(["--config", "custom.toml"])
+        self.assertFalse(standard or args.sweep_coverage)
+        self.assertIsNone(args.immigration_rate)
+        for option, last in [("--four-policies", "stabilized_full"), ("--sweep-coverage", "buyout_reset")]:
+            _, args, _ = parse_experiment_args([option])
+            self.assertEqual(args.scenarios[-1], last)
+            self.assertNotIn("buyout_reset_half", args.policy_shares)
+
+    def test_standard_folder_uses_effective_settings_and_local_time(self):
+        from scripts import run_experiments as runner
+
+        with TemporaryDirectory() as temp:
+            # Replace initialization and every worker with inert stand-ins.
+            with patch.object(runner, "Simulation"), patch.object(runner, "run_policy_batch",
+                    side_effect=lambda configs, city, shares, source, root, workers:
+                        [(root / cfg.run.scenario, 0.) for cfg in reversed(configs)]), \
+                    patch.object(runner, "comparison_row", side_effect=lambda path, t:
+                        {"scenario": path.name, "run_directory": path.name}), \
+                    patch.object(runner, "save_matched_accounts"), patch("rental_abm.plotting.plot_comparison"), \
+                    patch.object(runner, "datetime") as clock, \
+                    patch.object(runner, "available_cpus", return_value=10), \
+                    patch.object(sys, "argv", ["runner", "--standard-test", "--save-dir", temp,
+                                               "--months", "480", "--immigration-rate", ".075"]):
+                clock.now.return_value = datetime(2026, 12, 9, 18, 45, 30)
+                runner.main()
+                runner.main()
+                clock.now.assert_called_with()
+            base = Path(temp) / "standard_test_5policies_7.5pct_immigration_480months_2026-12-09--18-45-30"
+            second = base.with_name(base.name + "_001")
+            for folder in (base, second):
+                manifest = json.loads((folder / "experiment.json").read_text())
+                self.assertEqual(manifest["runs"], ["free_market", "stabilized", "buyout_reset", "buyout_reset_half", "stabilized_full"])
+                self.assertEqual(manifest["workers"], 5)
+                self.assertEqual(manifest["stabilized_shares"]["stabilized_full"], 1.)
+                self.assertEqual(manifest["stabilized_shares"]["buyout_reset_half"], .5)
+            pointer = json.loads((Path(temp) / "latest_comparison.json").read_text())
+            self.assertEqual(Path(pointer["experiment_directory"]), second.resolve())
+
     def test_custom_output_root_always_gets_a_fresh_timestamped_run_even_on_collision(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

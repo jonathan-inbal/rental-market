@@ -32,9 +32,10 @@ def initialize_renovation_timing(city, economy, seed):
 def renovation_eligible_month(apartment, cooldown):
     """Earliest permitted start under both the opening timer and actual history."""
     first = apartment.initial_renovation_eligible_month or 0
-    if apartment.last_renovation_month is None:
-        return first
-    return max(first, apartment.last_renovation_month+cooldown)
+    ordinary = apartment.last_ordinary_renovation_month
+    if ordinary is None and not apartment.has_fixed_renovation_history:
+        ordinary = apartment.last_renovation_month
+    return first if ordinary is None else max(first, ordinary + cooldown)
 
 
 def initialize_degradation_timing(city, economy, seed):
@@ -77,6 +78,34 @@ class RenovationOption:
     valuation_months: int | None = None
     project_opening_quote: float | None = None
     probability_unlet_at_pricing_cutoff: float | None = None
+    full_target: float | None = None
+    equivalent_monthly_gain: float | None = None
+    construction_upkeep_pv: float = 0.
+    reservation_profit_pv: float = 0.
+
+
+def full_renovation_cost(target, economy):
+    n = target - economy.full_renovation_min_quality
+    return (economy.full_renovation_base_cost + n*economy.full_renovation_increment
+            + n*(n+1)/2*economy.full_renovation_increment_step)
+
+
+def project_menu(unit, economy, start, cash):
+    """Yield gain, upfront bill, duration, horizon and optional absolute target."""
+    fixed = economy.renovation_cost_rule == "fixed"
+    if start >= renovation_eligible_month(unit, economy.renovation_cooldown_months):
+        costs = (economy.renovation_fixed_costs if fixed else
+                 [multiple * unit.last_rent for multiple in economy.renovation_rent_multipliers])
+        for gain, cost, duration in zip(economy.renovation_quality_gains, costs, economy.renovation_durations, strict=True):
+            if cost <= cash and (economy.maximum_quality is None or unit.quality + gain <= economy.maximum_quality):
+                yield gain, cost, duration, economy.renovation_horizon_months, None
+    if fixed and cash >= economy.full_renovation_base_cost:
+        for target in range(economy.full_renovation_min_quality, economy.full_renovation_max_quality + 1):
+            if target <= unit.quality or (economy.maximum_quality is not None and target > economy.maximum_quality):
+                continue
+            cost = full_renovation_cost(target, economy)
+            if cost <= cash:
+                yield target-unit.quality, cost, economy.full_renovation_duration, economy.full_renovation_horizon_months, target
 
 
 def _discounted_margin(margin, rate, delay, months):
@@ -111,13 +140,14 @@ def renovation_reference_rents(city, economy):
 def renovation_options(city, apartment, economy, policy, references=None, *, renewal_quote=None, stays_withdrawn=False, appraisal=None):
     """Value each cash-funded upgrade against renting at the unit's current quality."""
     a, e = apartment, economy
-    if a.reserve_value is not None and not a.on_market:
+    if a.is_reserve and not a.on_market and e.renovation_cost_rule != "fixed":
         return []
     if not e.renovation_enabled or a.renovation_end_month is not None:
         return []
     occupied = a.id in city.leases
     notice = int(occupied and e.renewal_timing == "notice_and_expiry")
-    if a.id in city.renovation_notices or city.month + notice < renovation_eligible_month(a, e.renovation_cooldown_months):
+    if a.id in city.renovation_notices or (e.renovation_cost_rule != "fixed" and
+            city.month + notice < renovation_eligible_month(a, e.renovation_cooldown_months)):
         return []
     if a.id in city.reserved_ids() or any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
         return []
@@ -130,7 +160,7 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
     if a.last_rent < 0:
         return []
     if e.renovation_evidence == "shared_profit":
-        if a.withdrawn_month == city.month:
+        if a.withdrawn_month == city.month and e.renovation_cost_rule != "fixed":
             return []
         return appraisal.projects(a, notice=notice)
     if e.renovation_evidence == "owner_comparables":

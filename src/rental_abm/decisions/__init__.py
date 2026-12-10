@@ -1,6 +1,6 @@
 from functools import partial
 from .interfaces import DecisionRules
-from .utility import log_housing_utility, income_budget, IncomeSensitiveUtility
+from .utility import log_housing_utility, income_budget, IncomeSensitiveUtility, QualityCurve
 from .search import uniform_search
 from .pricing import LogisticPricing, NeighborhoodPricing
 from .valuation import FrozenForecast, annuity_bid, funded_annuity_bid, funded_profit_bid
@@ -9,7 +9,9 @@ from .bargaining import split_surplus
 
 # Factories receive Config; register a factory here for a TOML-selectable extension.
 UTILITY_RULES = {"log_housing": lambda cfg: partial(log_housing_utility, spending_multiplier=cfg.economy.spending_utility_multiplier),
-                 "income_sensitive": lambda cfg: IncomeSensitiveUtility(cfg.economy.income_preference_sensitivity,cfg.economy.spending_utility_multiplier)}
+                 "income_sensitive": lambda cfg: IncomeSensitiveUtility(
+                     cfg.economy.income_preference_sensitivity, cfg.economy.spending_utility_multiplier,
+                     QualityCurve.from_settings(vars(cfg.economy)))}
 CONSUMPTION_RULES = {"income_budget": lambda cfg: partial(
     income_budget, fixed_expenses=cfg.economy.monthly_nonhousing_expenses)}
 SEARCH_RULES = {"uniform": lambda cfg: uniform_search}
@@ -21,11 +23,18 @@ BARGAINING_RULES = {"split_surplus": lambda cfg: split_surplus}
 VALUATIONS = {"frozen": lambda cfg, utility, consumption: FrozenForecast(cfg.economy, utility, consumption)}
 
 
-def make_rules(cfg):
+def make_rules(cfg, *, utility=None, consumption=None):
+    """Bind decisions and forecasts to the same utility and budget callables.
+
+    Pass overrides here when testing a new preference or budget in Python.
+    Configured single runs and sweeps select from the same factories below.
+    """
     c = cfg.components
     try:
-        utility = UTILITY_RULES[c.utility](cfg)
-        consumption = CONSUMPTION_RULES[c.consumption](cfg)
+        if utility is None:
+            utility = UTILITY_RULES[c.utility](cfg)
+        if consumption is None:
+            consumption = CONSUMPTION_RULES[c.consumption](cfg)
         return DecisionRules(utility, consumption, SEARCH_RULES[c.search](cfg),
                              PRICING_RULES[c.pricing](cfg),
                              VALUATIONS[c.valuation](cfg, utility, consumption),

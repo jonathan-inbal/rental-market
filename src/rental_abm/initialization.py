@@ -3,8 +3,7 @@ import csv
 import hashlib
 import json
 import math
-from functools import partial
-from .decisions.utility import income_budget
+from .decisions import CONSUMPTION_RULES
 from .entities import (Tenant, Landlord, Apartment, Neighborhood, Lease, City,
                        BuyoutIncomeStream, PendingBuyout, PendingMove, RenovationNotice, RentalRecord, OutsideBenchmark, PostedRent)
 from .maintenance import quality_factor
@@ -76,7 +75,7 @@ def assign_ownership(city, units_per_landlord, seed):
     city.landlords = {owner.id: owner for owner in owners}
 
 
-def load_city(cfg):
+def load_city(cfg, *, consumption=None):
     if cfg.run.initial_state_path:
         return load_initial_state(cfg.run.initial_state_path)
     folder = Path(cfg.run.data_dir)
@@ -128,7 +127,7 @@ def load_city(cfg):
         if a.maintenance_base_cost is not None:
             if not math.isfinite(a.maintenance_base_cost) or a.maintenance_base_cost < 0:
                 raise ValueError(f"Invalid maintenance base: {a.id}")
-            if cfg.economy.maintenance_cost_model == "affine":
+            if cfg.economy.maintenance_cost_model in ("affine", "banded"):
                 a.operating_cost = a.maintenance_base_cost*quality_factor(a.quality,cfg.economy)
         if a.owner_id not in landlords or a.neighborhood_id not in neighborhoods:
             raise ValueError(f"Invalid owner or neighborhood: {a.id}")
@@ -136,12 +135,18 @@ def load_city(cfg):
             raise ValueError(f"Nonfinite apartment input: {a.id}")
         if a.quality <= 0 or a.last_rent < 0 or a.operating_cost < 0 or a.next_review_month < 1:
             raise ValueError(f"Invalid apartment input: {a.id}")
+        # An empty synthetic opening market has an opening quote, not a prior contract.
+        multiple = cfg.run.initial_rent_maintenance_multiplier
+        if (cfg.run.initialization == "matching" and multiple is not None and
+                (cfg.economy.maintenance_cost_model == "banded" or cfg.economy.renovation_cost_rule == "fixed")):
+            a.last_rent = multiple * a.operating_cost
         landlords[a.owner_id].apartment_ids.append(a.id)
         if cfg.run.initialization == "matching":
             a.available_from = 0
     if cfg.run.units_per_landlord is not None:
         assign_ownership(city, cfg.run.units_per_landlord, cfg.run.seed)
-    consumption = partial(income_budget, fixed_expenses=cfg.economy.monthly_nonhousing_expenses)
+    if consumption is None:
+        consumption = CONSUMPTION_RULES[cfg.components.consumption](cfg)
     for t in tenants.values():
         if t.demographic_group not in (None, "A", "B", "C", "D"):
             raise ValueError(f"Invalid demographic group: {t.id}")
@@ -181,19 +186,17 @@ def load_initial_state(path):
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if raw["month"] != 0:
         raise ValueError("Replay requires a month-zero initial state, not a checkpoint")
-    tenants = {}
-    for key, record in raw["tenants"].items():
+    def restore_tenant(record):
         record = dict(record)
         record.pop("preference_base_income", None)
         record["buyout_income_streams"] = [BuyoutIncomeStream(**s)
                                           for s in record.get("buyout_income_streams", [])]
-        tenants[key] = Tenant(**record)
+        return Tenant(**record)
+
+    tenants = {key: restore_tenant(record) for key, record in raw["tenants"].items()}
     outside = raw.get("outside_benchmark")
     if outside is not None:
         outside.pop("income", None)
-    templates = raw.get("immigration_templates", [])
-    for record in templates:
-        record.pop("preference_base_income", None)
     city = City(
         tenants=tenants,
         landlords={k: Landlord(**v) for k, v in raw["landlords"].items()},
@@ -212,7 +215,7 @@ def load_initial_state(path):
         initialization_complete=raw.get("initialization_complete", True),
         initialization_events=raw.get("initialization_events", []),
         outside_benchmark=OutsideBenchmark(**outside) if outside else None,
-        immigration_templates=[Tenant(**v) for v in templates],
+        immigration_templates=[restore_tenant(record) for record in raw.get("immigration_templates", [])],
         immigration_carry=raw.get("immigration_carry", 0.0),
         immigration_serial=raw.get("immigration_serial", 0),
         demography_initialized=raw.get("demography_initialized", False),
@@ -220,6 +223,7 @@ def load_initial_state(path):
         archived_tenants=raw.get("archived_tenants", {}),
         current_mean_income=raw.get("current_mean_income"),
         initial_mean_income=raw.get("initial_mean_income"),
+        quality_income_ratios=tuple(raw["quality_income_ratios"]) if raw.get("quality_income_ratios") else None,
         utility_income_reference=raw.get("utility_income_reference"),
         commute_initialized=raw.get("commute_initialized", False),
         core_neighborhood_id=raw.get("core_neighborhood_id"),

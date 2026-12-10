@@ -5,18 +5,31 @@ import json
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from common import ROOT, config, Simulation
 from rental_abm.config import load_saved_config
 from rental_abm.entities import BuyoutIncomeStream
-from rental_abm.initialization import load_city
+from rental_abm.initialization import load_city, load_initial_state
 sys.path.insert(0, str(ROOT / 'scripts'))
 from generate_data import generate, make_parser
 
 
 class GenerationAndReplayTests(unittest.TestCase):
+    def test_month_zero_snapshot_rehydrates_template_and_resident_streams(self):
+        city = load_city(config())
+        tenant = city.tenants["T1"]
+        tenant.buyout_income_streams = [BuyoutIncomeStream(120., 0, 3)]
+        city.immigration_templates = [tenant]
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "initial_state.json"
+            path.write_text(json.dumps(asdict(city)))
+            restored = load_initial_state(path)
+        for household in (restored.tenants["T1"], restored.immigration_templates[0]):
+            self.assertEqual(household.annuity_income_at(2), 120.)
+            self.assertEqual(household.annuity_income_at(3), 0.)
+
     def read_rows(self, path):
         with path.open() as f:
             return list(csv.DictReader(f))

@@ -17,7 +17,7 @@ def monthly_metrics(city, policy, scenario, events, flows):
     completed = [ev for ev in events if ev["event"] == "buyout_completed"]
     relocations = [ev for ev in events if ev["event"] == "relocation"]
     income = sum(l.rent for l in leases)
-    operating = sum(a.operating_cost for a in city.apartments.values() if a.on_market)
+    operating = sum(a.operating_cost for a in city.apartments.values() if a.upkeep_due)
     withdrawn = sum(a.withdrawn for a in city.apartments.values())
     renovating = sum(a.state == "renovating" for a in city.apartments.values())
     renovation_costs = sum(ev["cost"] for ev in events if ev["event"] == "renovation_started")

@@ -92,8 +92,11 @@ class OpeningRentTests(unittest.TestCase):
         unit.last_listing_month = unit.listing_start_month = None
         sim._price_vacancies({})
         cap = sim.policy.maximum_legal_rent(unit, 8, new_lease=True)
-        self.assertEqual(unit.asking_rent, cap)
-        self.assertLess(unit.asking_rent, unit.operating_cost)
+        event = next(e for e in sim.events if e["event"]=="apartment_withdrawn" and e["apartment_id"]==unit.id)
+        self.assertEqual(event["proposed_rent"], cap)
+        self.assertLess(event["expected_operating_profit_pv"],0.)
+        self.assertTrue(unit.withdrawn)
+        self.assertLess(sim._vacant_operation(unit, {}, release_in=1).net, 0.)
 
     def test_initial_matching_quotes_and_timers_survive_replay(self):
         cfg = configuration()

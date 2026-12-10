@@ -147,9 +147,9 @@ class CensusInflationSocialTests(unittest.TestCase):
         city=load_city(cfg)
         self.assertEqual(len(city.tenants),600)
         self.assertEqual(set(t.demographic_group for t in city.tenants.values()),set('ABCD'))
-        for a in city.apartments.values():self.assertAlmostEqual(a.operating_cost,200*(.75+.5*a.quality))
+        for a in city.apartments.values():self.assertAlmostEqual(a.operating_cost,495. if a.quality == 3. else 450.)
         doubled=replace(cfg,economy=replace(cfg.economy,maintenance_quality_sensitivity=2))
-        for a in load_city(doubled).apartments.values():self.assertAlmostEqual(a.operating_cost,200*(.75+a.quality))
+        for a in load_city(doubled).apartments.values():self.assertAlmostEqual(a.operating_cost,540. if a.quality == 3. else 450.)
         with TemporaryDirectory() as temporary:
             small=config(months=4,income_inflation_enabled=True,inflation_rate=.03,immigration_sampling_mode='census',
                          immigration_rate=4,coethnic_preference_strength=.3,initialize_missing_tenant_ages=True,

@@ -87,7 +87,7 @@ class ActivePopulationAndReentryTests(unittest.TestCase):
         a=s.city.apartments['A6']
         a.withdrawn=True
         a.operating_cost=260
-        s.city.month=5
+        s.city.month=s.transactions.withdrawal_reentry_month(a)
         row=monthly_metrics(s.city,s.policy,s.config.run.scenario,[],{})
         self.assertEqual(row['operating_costs'],1250)
         before=balance(s.city)
@@ -98,8 +98,8 @@ class ActivePopulationAndReentryTests(unittest.TestCase):
         self.assertTrue(a.withdrawn)
         s._reactivate_withdrawn({'N1':1000,'N2':201})
         self.assertFalse(a.withdrawn)
-        self.assertEqual(a.available_from,5)
-        self.assertEqual(a.next_review_month,17)
+        self.assertEqual(a.available_from,s.city.month)
+        self.assertEqual(a.next_review_month,s.city.month+12)
         self.assertIsNone(a.last_listing_month)
         self.assertIn('A6',{a.id for a in s.city.available()})
         self.assertTrue(any(e['event']=='apartment_reentered' for e in s.events))

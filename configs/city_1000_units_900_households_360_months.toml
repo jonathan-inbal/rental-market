@@ -1,5 +1,6 @@
 # Synthetic demonstration, not empirically calibrated.
 [run]
+initial_rent_maintenance_multiplier = 2.0
 initial_stabilized_share = 0.50
 initialization = "matching"
 scenario = "buyout_reset"
@@ -9,8 +10,15 @@ data_dir = "../data/city_1000_units_900_households_grid9_quality10_zero_cash"
 save_dir = "../save"
 
 [economy]
+reservation_profit_rule = "maintenance_share"
+original_profit_share = [0.10, 0.40]
+reserve_profit_share = [0.50, 2.00]
+reserve_initial_quality = 1.0
+quality_utility_rule = "log_premium"
+maintenance_cost_model = "affine"
 renovation_evidence = "shared_profit"
 suburbs_occupancy_base = "all_units"
+suburbs_rent_index = "active_market_rents"
 monthly_nonhousing_expenses = 0.0 # Preserve this earlier calibration.
 income_reference_mode = "current"
 surplus_utility_reference = "zero"
@@ -44,9 +52,17 @@ commute_income_sensitivity = 1.0
 renovation_horizon_months = 120
 renovation_enabled = true
 renovation_valuation_mode = "incremental"
-renovation_quality_gains = [1.0, 2.0, 3.0]
-renovation_rent_multipliers = [4.0, 10.0, 20.0]
-renovation_durations = [2, 4, 6]
+renovation_cost_rule = "fixed"
+renovation_quality_gains = [1.0, 2.0]
+renovation_fixed_costs = [15000.0, 40000.0]
+renovation_durations = [1, 3]
+full_renovation_min_quality = 4
+full_renovation_max_quality = 10
+full_renovation_base_cost = 100000.0
+full_renovation_increment = 10000.0
+full_renovation_increment_step = 5000.0
+full_renovation_duration = 8
+full_renovation_horizon_months = 240
 renovation_cooldown_months = 120
 randomize_initial_renovation_timing = true
 degradation_enabled = true
@@ -91,6 +107,8 @@ outside_quality = 1.4
 outside_attributes = { amenity = -0.8, access = -0.4 }
 
 [pricing]
+stabilized_withdrawal_rule = "operating_loss" # applies to vacant original and admitted reserve units
+withdrawal_cooldown_months = [6, 18] # Uniform integer delay per withdrawal, inclusive.
 opening_rent_rule = "shared_profit"
 withdrawal_rule = "vacancy_duration"
 vacancy_deadline_months = 24

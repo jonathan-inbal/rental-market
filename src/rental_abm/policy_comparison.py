@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
 from .social_preferences import composition_score
+from .decisions.utility import QualityCurve, centered_quality, quality_center, spending_weight
 
 
 def common_suburban_price(path, prices, economy):
@@ -14,7 +15,7 @@ def common_suburban_price(path, prices, economy):
     for rows in pd.read_csv(path/"tenants.csv", usecols=columns, chunksize=100000):
         rows = rows[rows.month.gt(0) & rows.status.eq("resident")].copy()
         spending = (rows.income - economy["monthly_nonhousing_expenses"] - rows.month.map(prices)).clip(lower=0)
-        k = economy["spending_utility_multiplier"] * (1-rows.alpha)
+        k = spending_weight(rows.alpha, economy["spending_utility_multiplier"])
         rows["common_price_consumer_surplus"] = rows.utility_consumption * (
             1 - spending * np.exp((rows.suburbs_nonspending_utility - rows.utility)/k))
         pieces.append(rows.groupby("month").common_price_consumer_surplus.sum())
@@ -31,8 +32,9 @@ def opening_outcomes(path, cfg):
         return pd.DataFrame(columns=["month","tenant_id","hardship","u","y","r","ref","k","b","d","time","exponent","sensitivity","expense"])
     households.index.name = "tenant_id"
     e = cfg["economy"]
+    curve = QualityCurve.from_settings(e, initial.get("quality_income_ratios"), initial["commute_times"])
     months = pd.read_csv(path/"monthly.csv").set_index("month")
-    fields = ["month","tenant_id","status","utility","income","rent","attachment_utility_bonus",
+    fields = ["month","tenant_id","status","utility","income","rent","apartment_quality","attachment_utility_bonus",
               "coethnic_utility_bonus","commute_minutes","neighborhood_attachment_utility_bonus"]
     histories = pd.read_csv(path/"tenants.csv", usecols=lambda c: c in fields, dtype={"tenant_id":str})
     histories = histories[histories.tenant_id.isin(members) & histories.month.gt(0)]
@@ -54,15 +56,17 @@ def opening_outcomes(path, cfg):
     exponent = e["income_preference_sensitivity"]
     sensitivity = e["commute_income_sensitivity"]
     expense = e["monthly_nonhousing_expenses"]
-    b = h.alpha * max(0.,np.log(bench["quality"]/e["utility_quality_reference"])) + h.theta.map(
+    b = h.theta.map(
         lambda theta: sum(w*max(0.,attributes.get(key,0.)-level) for key,w in theta.items()))
+    if curve is None:
+        b += h.alpha * max(0., np.log(bench["quality"] / e["utility_quality_reference"]))
     weights = e["demographics"].get("pop_dist",[.25]*4)
     shares = dict(zip("ABCD",np.array(weights)/sum(weights)))
     d = h.suburbs_affinity + h.coethnic_preference * composition_score(
         h.demographic_group.map(shares).fillna(0.), e.get("coethnic_target_share", 1.0))
     commute = h.work_neighborhood_id.map(initial["commute_times"].get("suburbs", {})).fillna(0.)
-    months_by_id = h.demographic_exit_month.fillna(np.inf)
-    retirement = h.retirement_month.fillna(np.inf)
+    months_by_id = h.demographic_exit_month.astype(float).fillna(np.inf)
+    retirement = h.retirement_month.astype(float).fillna(np.inf)
     income_changes = pd.Series(1.,index=h.index)
     months_with_streams = {tid:ss for tid,ss in streams.items() if ss}
     resident_months = set(residents.index.get_level_values("month"))
@@ -89,15 +93,28 @@ def opening_outcomes(path, cfg):
         x = e["commute_utility_strength"] * minutes/60 if e["commuting_enabled"] else minutes*0
         frame["time"] = (1-h.alpha)*x/(1+x)
         frame["ref"] = market.utility_income_reference
-        frame["k"] = e["spending_utility_multiplier"]*(1-h.alpha)
+        frame["k"] = spending_weight(h.alpha, e["spending_utility_multiplier"])
         frame["exponent"],frame["sensitivity"],frame["expense"] = exponent,sensitivity,expense
         spending = frame.y-frame.r-expense
         frame["hardship"] = (spending<=0) | terminal.reindex(h.index).eq(month)
         scale = (frame.y/frame.ref)**exponent
         with np.errstate(divide="ignore", invalid="ignore"):
             monetary = frame.k*np.log(spending.where(spending>0))-frame.time*np.log1p(sensitivity*frame.y/frame.ref)
-        frame.loc[city.index,"b"] = ((city.utility-monetary.loc[city.index]-frame.d.loc[city.index])/scale.loc[city.index]).clip(lower=0)
-        frame["u"] = (monetary + scale*frame.b + frame.d).where(~frame.hardship)
+        quality_term = pd.Series(0., index=h.index)
+        if curve:
+            frame["quality"] = bench["quality"]
+            frame.loc[city.index, "quality"] = city.apartment_quality
+            frame["center_intercept"] = curve.base + h.quality_center_offset
+            frame["lower_slope"], frame["upper_slope"], frame["log_knot"] = curve.lower_slope, curve.upper_slope, curve.log_knot
+            frame["quality_weight"] = curve.amplitude(h.alpha)
+            frame["quality_softness"] = curve.softness
+            center = curve.center(h.quality_center_offset, frame.y / frame.ref)
+            quality_term = frame.quality_weight * centered_quality(frame.quality, center, curve.softness)
+        # Strip the signed quality term before recovering the nonnegative amenity
+        # premium. Counterfactual income changes each term by a different rule.
+        residual = city.utility - (monetary + frame.d + quality_term).loc[city.index]
+        frame.loc[city.index, "b"] = (residual / scale.loc[city.index]).clip(lower=0)
+        frame["u"] = (monetary + scale * frame.b + frame.d + quality_term).where(~frame.hardship)
         frame["month"] = month
         records.append(frame[months_by_id>month].reset_index())
     return pd.concat(records,ignore_index=True)
@@ -114,9 +131,15 @@ def paired_income_gain(outcomes, reference):
     a = left[observed]
     goal = right.loc[observed,"u"].to_numpy()
     k,b,d,time,ref,exp,sens,expense,r,y = a[["k","b","d","time","ref","exponent","sensitivity","expense","r","y"]].to_numpy(float).T
+    if "quality_weight" in a:
+        q, intercept, lower_slope, upper_slope, knot, weight, softness = a[
+            ["quality", "center_intercept", "lower_slope", "upper_slope", "log_knot", "quality_weight", "quality_softness"]].to_numpy(float).T
     def utility(c):
         total = c + r + expense
-        return k*np.log(c)+b*(total/ref)**exp+d-time*np.log1p(sens*total/ref)
+        value = k*np.log(c)+b*(total/ref)**exp+d-time*np.log1p(sens*total/ref)
+        if "quality_weight" in a:
+            value += weight * centered_quality(q, quality_center(intercept, lower_slope, upper_slope, knot, total/ref), softness)
+        return value
     low = np.zeros(len(a))
     high = np.maximum(1.,y-r-expense)
     for _ in range(100):
@@ -148,10 +171,18 @@ def save_matched_accounts(paths, folder, *, reference_name="free_market"):
     if base is None:
         return
     cfg = settings[base]
-    if cfg["economy"].get("utility_quality_reference") is None or cfg["components"]["utility"]!="income_sensitive":
+    def supported(settings):
+        return (settings["economy"].get("utility_quality_reference") is not None
+                and settings["components"]["utility"] == "income_sensitive"
+                and settings["components"]["consumption"] == "income_budget")
+
+    if not supported(cfg):
         return
-    if cfg["economy"]["spending_utility_multiplier"] < 1:
-        raise ValueError("Matched income inversion requires spending multiplier >= 1 for monotonicity")
+    for path, run_settings in settings.items():
+        if not supported(run_settings):
+            raise ValueError(f"Matched welfare requires income_sensitive, income_budget and fixed utility anchors in {path}")
+        if run_settings["economy"]["spending_utility_multiplier"] < 1:
+            raise ValueError(f"Matched income inversion requires spending multiplier >= 1 in {path}")
     prices = pd.read_csv(base/"monthly.csv").set_index("month").suburbs_rent
     reference = opening_outcomes(base,cfg)
     results = []

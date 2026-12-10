@@ -26,8 +26,8 @@ class MaintenanceMultipleInitializationTests(unittest.TestCase):
                 cities.append(rows)
             for multiple,reference in zip(*cities):
                 self.assertEqual(float(multiple['maintenance_base_cost']),200)
-                self.assertAlmostEqual(float(multiple['operating_cost']),200*(.75+.5*float(multiple['quality'])))
-                self.assertAlmostEqual(float(multiple['last_rent']),5*float(multiple['operating_cost']))
+                self.assertAlmostEqual(float(multiple['operating_cost']),450)
+                self.assertAlmostEqual(float(multiple['last_rent']),2*float(multiple['operating_cost']))
                 self.assertEqual({k:v for k,v in multiple.items() if k!='last_rent'},
                                  {k:v for k,v in reference.items() if k!='last_rent'})
             self.assertEqual((root/'maintenance_multiple/tenants.csv').read_bytes(),(root/'reference/tenants.csv').read_bytes())
@@ -78,12 +78,12 @@ class MaintenanceMultipleInitializationTests(unittest.TestCase):
 
     def test_standard_config_has_new_initialization_and_validates_multiplier(self):
         cfg=load_config(ROOT/'configs/city_1000_units_600_households_360_months.toml')
-        self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,5)
+        self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,2)
         self.assertFalse(cfg.run.initial_price_discovery)
         city=load_city(cfg)
         self.assertEqual(len(city.tenants),600)
         for a in city.apartments.values():
             self.assertEqual(a.maintenance_base_cost,200)
-            self.assertAlmostEqual(a.last_rent,5*a.operating_cost)
+            self.assertAlmostEqual(a.last_rent,2*a.operating_cost)
         for bad in (0,.99,float('nan'),float('inf')):
             with self.assertRaises(ValueError):replace(cfg,run=replace(cfg.run,initial_rent_maintenance_multiplier=bad)).validate()

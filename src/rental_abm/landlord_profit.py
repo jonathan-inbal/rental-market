@@ -43,7 +43,9 @@ def price_effect(rents, base, model, weights, price_index):
     return effect
 
 
-def hazards(rents, base, first_index, later_index, model, age, offsets, price_index=1.):
+def hazards(rents, base, first_index, later_index, model, age, offsets, price_index=1., demand=None):
+    if demand is not None:
+        return np.broadcast_to(demand.probability(rents), (len(offsets), rents.shape[-1]))
     later = expit(later_index+price_effect(rents,base,model,model.later,price_index)
                   +model.later[-1]*np.log1p(offsets+age))
     if not age and len(offsets):
@@ -59,10 +61,10 @@ def hold_rounds(wait):
     return np.maximum(1.,rounded)
 
 
-def frozen_wait(rents, base, first_index, later_index, model, age, rounds,price_index=1.):
+def frozen_wait(rents, base, first_index, later_index, model, age, rounds,price_index=1., demand=None):
     """Expected fully vacant months if the current ask were held through the cutoff."""
     d = np.arange(rounds)[:,None]
-    probabilities = hazards(rents,base,first_index,later_index,model,age,d,price_index)
+    probabilities = hazards(rents,base,first_index,later_index,model,age,d,price_index,demand)
     return np.cumprod(1-probabilities,axis=0).sum(axis=0)
 
 
@@ -83,11 +85,11 @@ class LeasePath:
 
 
 def lease_path(rents, base, floor, first_index, later_index, model, *,
-               horizon, deadline, age, term, v, markdown, hold,price_index=1.):
+               horizon, deadline, age, term, v, markdown, hold,price_index=1., demand=None):
     rounds = min(horizon,deadline)
     d,initial,mature = calendar(horizon,rounds,term,v)
     prices = np.maximum(np.minimum(rents,floor),rents*(1-markdown)**np.maximum(0,d-hold+1))
-    h = hazards(prices,base,first_index,later_index,model,age,d,price_index)
+    h = hazards(prices,base,first_index,later_index,model,age,d,price_index,demand)
     survival = np.cumprod(1-h,axis=0)
     before = np.ones_like(h)
     before[1:] = survival[:-1]
@@ -148,7 +150,8 @@ def fractional_value(at, months, wait):
 
 class RentForecast:
     def __init__(self, evidence, quality, regulated, pricing, economy, ceiling, costs, floor=0., perpetual=False,
-                 tenure=0):
+                 tenure=0, *, contract_cap=None, review_interval=None, vacancy_demand=None):
+        self.vacancy_demand = vacancy_demand
         self.evidence = evidence
         self.pricing = pricing
         self.model = pricing.profit_model
@@ -158,12 +161,14 @@ class RentForecast:
         self.rent_anchor = evidence.base if evidence.positive_reference else 0.
         self.regulated = regulated
         self.v = economy.monthly_discount_factor
-        self.term = economy.review_interval
+        self.term = economy.review_interval if review_interval is None else review_interval
         self.ceiling = ceiling
         self.costs = costs
         self.floor = floor
         self.perpetual = perpetual
-        cap = economy.inflation_rate if economy.stabilized_cap_mode == "inflation" else economy.annual_cap
+        cap = contract_cap
+        if cap is None:
+            cap = economy.inflation_rate if economy.stabilized_cap_mode == "inflation" else economy.annual_cap
         self.flat_cap = cap == 0.
         self.signed = {}
         if self.model.tenancy:
@@ -199,6 +204,8 @@ class RentForecast:
         return np.unique(grid)
 
     def probability(self, rents, coefficients, old=None):
+        if self.vacancy_demand is not None and old is None:
+            return self.vacancy_demand.probability(rents)
         z = self.index(coefficients)+price_effect(rents,self.evidence.base,self.model,coefficients,self.evidence.price_index)
         if old is not None:
             z += coefficients[-1]*np.log(np.maximum(.01,rents)/max(.01,old))
@@ -213,12 +220,12 @@ class RentForecast:
         if not self.regulated:
             clock = min(clock,remaining)
         base = self.evidence.base
-        wait = frozen_wait(rents,base,self.first_index,self.later_index,self.model,age,clock,self.evidence.price_index)
+        wait = frozen_wait(rents,base,self.first_index,self.later_index,self.model,age,clock,self.evidence.price_index,self.vacancy_demand)
         if hold is None:
             hold = hold_rounds(wait)
         path = lease_path(rents,base,self.floor,self.first_index,self.later_index,self.model,
                           horizon=n,deadline=deadline,age=age,term=self.term,v=self.v,
-                          markdown=self.pricing.vacancy_discount_rate,hold=hold,price_index=self.evidence.price_index)
+                          markdown=self.pricing.vacancy_discount_rate,hold=hold,price_index=self.evidence.price_index,demand=self.vacancy_demand)
         return path,deadline,wait
 
     def cash(self,rents,horizon,*,delay=0,age=0,occupied=False,hold=None):
@@ -294,11 +301,12 @@ class RentForecast:
         else:
             rents = np.array([min(self.quote_ceiling, max(floor, rent))])
         path,_,fixed_wait = self.path(rents,self.wait_limit+self.pricing.opening_horizon_months,age,hold)
-        waits = (1.-np.cumsum(path.mass[:self.wait_limit],axis=0)).clip(0.,1.).sum(axis=0)
+        unlet = 1. - np.cumsum(path.mass, axis=0)
+        waits = unlet[:self.wait_limit].clip(0.,1.).sum(axis=0)
         horizons = self.pricing.opening_horizon_months + waits + delay
         if self.signed:
             receipts,expenses,active,indexed = self.signed[False].cash_by_horizon(
-                path.mass,path.prices,horizons-delay,self.v,self.costs,delay)
+                path.mass,path.prices,horizons-delay,self.v,self.costs,delay,unlet=unlet)
             i = int(np.argmax(receipts-expenses))
             rounds = min(len(path.mass),math.floor(horizons[i])-delay)
             factor = self.v**delay
@@ -352,10 +360,12 @@ class RentForecast:
         if key in self.departures:
             return self.departures[key]
         vacant = self.opening(floor,horizon,delay=release_in)
-        idle = min(horizon,release_in)
+        idle = release_in if horizon is None else min(horizon,release_in)
         expenses = self.costs.pv(idle,self.v,idle,0.,0)
-        result = Value(vacant.rent,vacant.receipts,vacant.expenses+expenses,
-                     vacant.active+annuity(idle,self.v),vacant.wait+idle,0.,vacant.later,vacant.unlet)
+        result = replace(vacant, expenses=vacant.expenses+expenses,
+                         active=vacant.active+annuity(idle,self.v), wait=vacant.wait+idle, first=0.,
+                         indexed_active=None, planning_wait=(None if vacant.planning_wait is None
+                                                            else vacant.planning_wait+idle))
         self.departures[key] = result
         return result
 

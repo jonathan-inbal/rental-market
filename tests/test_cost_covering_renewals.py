@@ -93,19 +93,19 @@ class CostCoveringRenewalTests(unittest.TestCase):
         s._reviews()
         self.assertIn('A3',s.city.leases)
 
-    def test_stabilized_rent_floor_has_only_a_binding_legal_cap_exception(self):
+    def test_stabilized_vacancies_use_legal_market_rent_and_existing_leases_remain_protected(self):
         s=Simulation(config('stabilized'))
         s.city.month=1
         s.city.apartments['A4'].operating_cost=2000
         s.rules.pricing=lambda market,cost,ceiling,**kwargs: min(100,ceiling)
         s._price_vacancies(market_snapshot(s.city,s.config.pricing))
-        self.assertEqual(s.city.apartments['A4'].asking_rent,1150)
-        self.assertFalse(s.city.apartments['A4'].withdrawn)
+        self.assertTrue(s.city.apartments['A4'].withdrawn)
         self.assertEqual(s.city.apartments['A5'].asking_rent,250)
         s=Simulation(config('buyout_reset'))
         s.city.month=1
         s.city.apartments['A4'].operating_cost=2000
         s.rules.pricing=lambda *args,**kwargs:100
+        s.city.neighborhoods['N2'].reference_rent=3000
         s._price_vacancies(market_snapshot(s.city,s.config.pricing))
         self.assertEqual(s.city.apartments['A4'].asking_rent,2000)
         s.city.apartments['A1'].operating_cost=2000

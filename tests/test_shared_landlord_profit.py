@@ -14,7 +14,7 @@ from rental_abm.config import DEFAULT_CONFIG_PATH, load_config, load_saved_confi
 from rental_abm.decisions import make_rules
 from rental_abm.decisions.interfaces import DecisionContext
 from rental_abm.decisions.valuation import funded_profit_bid
-from rental_abm.entities import Apartment, City, Landlord, Lease, Neighborhood, RentalRecord
+from rental_abm.entities import Apartment, City, Landlord, Lease, Neighborhood, PendingMove, RentalRecord, Tenant
 from rental_abm.landlord_appraisal import LandlordAppraisal
 from rental_abm.landlord_market import Evidence, MarketMonth, Observation
 from rental_abm.landlord_profit import Costs, RentForecast, annuity
@@ -41,7 +41,8 @@ def fixture(policy="free_market", month=25):
     sim.rules = make_rules(cfg)
     sim.events,sim.store = [],None
     sim.transactions = Transactions(city,sim.policy,sim.emit,0.,240,withdrawal_rule="vacancy_duration",
-                                    vacancy_deadline_months=cfg.pricing.vacancy_deadline_months)
+                                    vacancy_deadline_months=cfg.pricing.vacancy_deadline_months,
+                                    withdrawal_cooldown_months=cfg.pricing.withdrawal_cooldown_months, seed=cfg.run.seed)
     return sim,u
 
 
@@ -51,6 +52,14 @@ def add_contract(sim, aid, area, quality, rent):
 
 
 class SharedLandlordTests(unittest.TestCase):
+    def test_injected_policy_also_governs_forecast_contracts(self):
+        sim, unit = fixture("buyout_reset")
+        policy = make_policy("stabilized", .03, review_interval=6)
+        forecast = LandlordAppraisal(sim.config, sim.city, policy).forecast(unit)
+        self.assertTrue(forecast.perpetual)
+        self.assertFalse(forecast.flat_cap)
+        self.assertEqual(forecast.term, 6)
+
     def test_full_stabilization_carries_the_cap_through_turnover_and_project_appraisal(self):
         sim,unit=fixture("stabilized_full")
         self.assertEqual(sim.config.run.initial_stabilized_share,1.)
@@ -137,20 +146,101 @@ class SharedLandlordTests(unittest.TestCase):
         sim._withdraw_long_vacancies()
         self.assertTrue(u.withdrawn)
 
-    def test_infeasible_protected_vacancy_keeps_accruing_upkeep_after_the_deadline(self):
-        sim,u=fixture("buyout_reset",month=25)
-        u.operating_cost=1000.
-        u.listing_start_month=1
-        add_contract(sim,"B","N",5.,500.)
-        sim._withdraw_long_vacancies()
+    def test_loss_can_withdraw_original_and_admitted_stabilized_stock_on_first_vacant_month(self):
+        for policy in ("buyout_reset", "stabilized", "stabilized_full", "vacancy_reset"):
+            for reserve in (False, True):
+                with self.subTest(policy=policy, reserve=reserve):
+                    sim,u=fixture(policy,month=2)
+                    if reserve:
+                        u.reserve_value=1.
+                        u.reserve_first_entry_month=u.reserve_first_lease_month=1
+                    u.operating_cost=1000.
+                    add_contract(sim,"B","N",5.,500.)
+                    self.assertIsNone(u.listing_start_month)
+                    sim._price_vacancies({})
+                    self.assertTrue(u.withdrawn)
+                    self.assertEqual(u.withdrawn_month,2)
+                    event=next(ev for ev in sim.events if ev["event"]=="apartment_withdrawn")
+                    self.assertEqual(event["expected_receipts_pv"],0.)
+                    self.assertLess(event["expected_operating_profit_pv"],0.)
+                    self.assertNotIn(u,sim.city.available())
+                    sim._reactivate_withdrawn({})
+                    self.assertTrue(u.withdrawn)
+                    sim.city.month = event["earliest_reentry_month"] - 1
+                    sim.city.leases["B"].rent=2500.
+                    u.operating_cost=100.
+                    sim._reactivate_withdrawn({})
+                    self.assertTrue(u.withdrawn)
+                    sim.city.month += 1
+                    sim._reactivate_withdrawn({})
+                    self.assertFalse(u.withdrawn)
+                    self.assertTrue(u.stabilized)
+
+    def test_vacancy_risk_can_trigger_loss_even_at_above_cost_comparable_rent(self):
+        sim,u=fixture("buyout_reset")
+        cfg=replace(sim.config,pricing=replace(sim.config.pricing,vacancy_belief_rule="fixed_heuristic",
+                                               belief_intercept=-14.))
+        sim.config=cfg
+        sim.appraisal=LandlordAppraisal(cfg,sim.city,sim.policy)
+        sim._price_vacancies({})
+        event=next(ev for ev in sim.events if ev["event"]=="apartment_withdrawn")
+        self.assertGreater(event["market_estimate"],u.operating_cost)
+        self.assertGreater(event["expected_receipts_pv"],0.)
+        self.assertLess(event["expected_receipts_pv"],event["expected_expenses_pv"])
+
+    def test_loss_test_uses_collectible_rent_under_the_vacancy_policy(self):
+        for policy in ("stabilized", "buyout_reset"):
+            sim,u=fixture(policy)
+            u.operating_cost,u.last_rent=700.,500.
+            add_contract(sim,"B","N",5.,2200.)
+            sim._price_vacancies({})
+            self.assertEqual(u.withdrawn,policy=="stabilized")
+            if policy=="buyout_reset":
+                self.assertGreater(u.asking_rent,u.operating_cost)
+
+    def test_signed_lease_and_binding_reservation_prevent_loss_withdrawal(self):
+        sim,u=fixture("stabilized")
+        u.operating_cost=10000.
+        sim.city.leases[u.id]=Lease("resident",u.id,1200.,1,25)
+        sim.city.tenants["resident"]=Tenant("resident",6000.,.5,{},u.id,status="resident")
+        self.assertEqual(sim._expiry_offers({},set())["resident"],1200.)
+        with self.assertRaises(TransactionError):
+            sim.transactions.withdraw_apartment(u.id,1200.,"occupied",expected_receipts_pv=1.,expected_expenses_pv=2.)
+        opening=set(sim.city.leases)
+        sim.transactions.move("resident",None,500.)
+        self.assertEqual(u.available_from,26)
+        sim._review_released_units(opening,{})
+        self.assertEqual(u.withdrawn_month,25)
+        self.assertTrue(u.withdrawn)
+        self.assertNotIn(u,sim.city.available())
+        cash=sim.city.landlords["L"].cash
+        sim._settle()
+        self.assertEqual(sim.city.landlords["L"].cash,cash)
+        sim,u=fixture("stabilized")
+        u.operating_cost=10000.
+        sim.city.pending_moves.append(PendingMove("resident","B",u.id,1200.,26))
         sim._price_vacancies({})
         self.assertFalse(u.withdrawn)
-        self.assertNotIn(u,sim.city.available())
-        self.assertEqual(u.listing_start_month,1)
-        f=sim.appraisal.forecast(u)
-        value=f.opening(f.floor,60)
-        self.assertEqual(value.receipts,0.)
-        self.assertAlmostEqual(value.active,annuity(60,f.v))
+        with self.assertRaisesRegex(TransactionError,"reserved"):
+            sim.transactions.withdraw_apartment(u.id,1200.,"reserved",expected_receipts_pv=1.,expected_expenses_pv=2.)
+
+    def test_stabilized_zero_profit_is_not_a_loss_and_legacy_exemption_is_replayable(self):
+        sim,u=fixture("stabilized")
+        with self.assertRaisesRegex(TransactionError,"forecast operating loss"):
+            sim.transactions.withdraw_apartment(u.id,1200.,"break even",expected_receipts_pv=100.,expected_expenses_pv=100.)
+        with tempfile.TemporaryDirectory() as directory:
+            raw=sim.config.as_dict()
+            del raw["pricing"]["stabilized_withdrawal_rule"]
+            del raw["pricing"]["withdrawal_cooldown_months"]
+            (Path(directory)/"config_resolved.json").write_text(json.dumps(raw))
+            archived=load_saved_config(directory)
+        self.assertEqual(archived.pricing.stabilized_withdrawal_rule,"exempt")
+        self.assertEqual(archived.pricing.withdrawal_cooldown_months, 0)
+        sim.config=archived
+        sim.appraisal=LandlordAppraisal(archived,sim.city,sim.policy)
+        u.operating_cost=10000.
+        sim._price_vacancies({})
+        self.assertFalse(u.withdrawn)
 
     def test_pricing_window_counts_unsuccessful_months_and_prorates_last_cash_flow(self):
         sim,u=fixture()
@@ -189,6 +279,7 @@ class SharedLandlordTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(),scores["model_sha256"])
         for path in (ROOT/"configs").glob("city*.toml"):
             c = load_config(path)
+            self.assertEqual(c.pricing.withdrawal_cooldown_months, (6, 18))
             self.assertEqual((c.pricing.opening_horizon_months,c.economy.renovation_horizon_months,
                               c.pricing.reserve_horizon_months,c.pricing.lookback_months,c.pricing.vacancy_deadline_months),
                              (12,120,240,24,24))
@@ -410,7 +501,9 @@ class SharedLandlordTests(unittest.TestCase):
             self.assertAlmostEqual(option.foregone_rent_pv,f.opening(f.floor,option.duration,rent=base.rent).net)
             self.assertAlmostEqual(option.net_present_value,option.project_operating_pv-option.baseline_operating_pv-option.cost)
             self.assertEqual(option.valuation_months,120)
-            self.assertGreater(option.expected_maintenance,u.operating_cost)
+            self.assertAlmostEqual(option.expected_maintenance,
+                                   sim.appraisal.forecast(u,u.quality+option.gain,option.duration).costs.fixed +
+                                   sim.appraisal.forecast(u,u.quality+option.gain,option.duration).costs.reassessed)
         sim.city.landlords["L"].cash=100.
         self.assertFalse(renovation_options(sim.city,u,sim.config.economy,sim.policy,appraisal=sim.appraisal))
 
@@ -430,7 +523,8 @@ class SharedLandlordTests(unittest.TestCase):
             self.assertEqual(project.valuation_months, 120)
             self.assertAlmostEqual(project.baseline_operating_pv, v*baseline.net)
             f = sim.appraisal.forecast(unit, unit.quality+project.gain, 1+project.duration)
-            self.assertAlmostEqual(project.project_operating_pv, f.opening(f.floor, 120, delay=1+project.duration).net)
+            self.assertAlmostEqual(project.project_operating_pv + project.construction_upkeep_pv,
+                                   f.opening(f.floor, 120, delay=1+project.duration).net)
             self.assertAlmostEqual(project.net_present_value,
                                    project.project_operating_pv - project.baseline_operating_pv - v*project.cost)
 

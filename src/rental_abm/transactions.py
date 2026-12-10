@@ -4,6 +4,8 @@ import math
 from .decisions.valuation import annuity_payment
 from .decisions.utility import income_budget
 from .entities import Lease, RentalRecord, BuyoutIncomeStream, RenovationNotice
+from .information import information_rng
+from .reserve import admit_reserve
 from .renovations import renovation_eligible_month
 
 
@@ -14,15 +16,19 @@ class TransactionError(ValueError):
 class Transactions:
     def __init__(self, city, policy, emit, monthly_discount_rate, payout_months, *,
                  withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24,
-                 renovation_tenancy="displace", renovation_notice_required=False):
+                 renovation_tenancy="displace", renovation_notice_required=False, stabilized_withdrawal_rule="operating_loss",
+                 withdrawal_cooldown_months=(6, 18), seed=0):
         self.renovation_tenancy = renovation_tenancy
         self.renovation_notice_required = renovation_notice_required
         self.city, self.policy, self.emit = city, policy, emit
         self.monthly_discount_rate = monthly_discount_rate
         self.payout_months = payout_months
         self.vacancy_deadline_months = vacancy_deadline_months
+        self.withdrawal_cooldown_months = withdrawal_cooldown_months
+        self.seed = seed
         self.vacancy_floor_months = vacancy_floor_months
         self.withdrawal_rule=withdrawal_rule
+        self.stabilized_withdrawal_rule = stabilized_withdrawal_rule
         self.consumption = consumption
 
     def _check_move(self, tenant_id, destination_id, rent, transfer=0,
@@ -89,10 +95,10 @@ class Transactions:
             while review <= city.month:
                 review += self.policy.review_interval
             a.last_rent = rent
-            if a.reserve_value is not None and a.reserve_first_lease_month is None:
+            if a.is_reserve and a.reserve_first_lease_month is None:
                 a.reserve_first_lease_month = city.month
             a.next_review_month = review
-            city.leases[a.id] = Lease(t.id, a.id, rent, city.month, review)
+            city.leases[a.id] = Lease(t.id, a.id, rent, city.month, review, market_priced=market_priced)
             record = RentalRecord(city.month, t.id, a.id, a.neighborhood_id, rent, a.quality,
                                   self.policy.regulated(a), wait, market_priced)
             if initial_term is None:
@@ -106,11 +112,42 @@ class Transactions:
                   reason=reason, immigration_source_id=t.immigration_source_id,
                   exit_status=exit_status if destination_id is None else None)
 
-    def withdraw_apartment(self, apartment_id, proposed_rent, reason, *, market_estimate=None, pricing_market_estimate=None):
+    def withdrawal_reentry_month(self, unit):
+        """Use the same draw for a unit withdrawn in the same month across paired policies."""
+        if unit.earliest_reentry_month is not None:
+            return unit.earliest_reentry_month
+        start = unit.withdrawn_month or 0  # Undated opening withdrawals start in month zero.
+        bounds = self.withdrawal_cooldown_months
+        if isinstance(bounds, int):  # Historical fixed-delay settings.
+            return start + bounds
+        lower, upper = bounds
+        rng = information_rng(self.seed, "withdrawal-cooldown", unit.id, start)
+        return start + int(rng.integers(lower, upper, endpoint=True))
+
+    def in_withdrawal_cooldown(self, unit):
+        return unit.withdrawn and self.city.month < self.withdrawal_reentry_month(unit)
+
+    def withdraw_apartment(self, apartment_id, proposed_rent, reason, *, market_estimate=None, pricing_market_estimate=None,
+                           expected_receipts_pv=None, expected_expenses_pv=None, required_profit_pv=None):
         city = self.city
         a = city.apartments[apartment_id]
-        if self.policy.regulated(a):
-            raise TransactionError("stabilized apartments cannot be withdrawn")
+        regulated = self.policy.regulated(a)
+        hurdle_test = required_profit_pv is not None
+        if hurdle_test:
+            if (a.reservation_profit_share is None or a.id in city.leases or a.id in city.renovation_notices
+                    or not all(x is not None and math.isfinite(x) and x >= 0 for x in
+                               (expected_receipts_pv, expected_expenses_pv, required_profit_pv))
+                    or expected_receipts_pv - expected_expenses_pv >= required_profit_pv):
+                raise TransactionError("reservation-profit withdrawal requires a vacant unit below its hurdle")
+        elif regulated:
+            if self.stabilized_withdrawal_rule == "exempt":
+                raise TransactionError("stabilized apartment is exempt under this configuration")
+            if a.id in city.leases or a.id in city.renovation_notices:
+                raise TransactionError("stabilized withdrawal requires a vacant unit without a renovation commitment")
+            if (not all(v is not None and math.isfinite(v) and v >= 0
+                        for v in (expected_receipts_pv, expected_expenses_pv))
+                    or expected_receipts_pv >= expected_expenses_pv):
+                raise TransactionError("stabilized withdrawal requires a forecast operating loss")
         if a.id in city.reserved_ids():
             raise TransactionError("reserved quotes must be honored")
         if not a.on_market:
@@ -119,19 +156,21 @@ class Transactions:
             raise TransactionError("withdrawal requires a finite nonnegative market quote")
         if a.id in city.leases and city.month < a.next_review_month:
             raise TransactionError("an occupied apartment can be withdrawn only at lease expiry")
-        if self.withdrawal_rule == "vacancy_duration" and (
+        if not hurdle_test and not regulated and self.withdrawal_rule == "vacancy_duration" and (
                 a.id in city.leases or a.listing_start_month is None or
                 city.month - max(1,a.listing_start_month) < self.vacancy_deadline_months):
             raise TransactionError("withdrawal requires a complete uninterrupted vacancy spell")
-        if self.withdrawal_rule == "vacancy_clock" and (
+        if not hurdle_test and not regulated and self.withdrawal_rule == "vacancy_clock" and (
                 a.id in city.leases or a.floor_since_month is None or
                 city.month - a.floor_since_month < self.vacancy_floor_months):
             raise TransactionError("withdrawal requires a completed vacant floor spell")
-        if self.withdrawal_rule=="market_support" and market_estimate is None:
+        if not hurdle_test and not regulated and self.withdrawal_rule=="market_support" and market_estimate is None:
             raise TransactionError("withdrawal requires a unit-specific market estimate")
         lease=city.leases.get(a.id)
-        if market_estimate is not None:
-            if not math.isfinite(market_estimate) or market_estimate<0 or market_estimate+1e-8>=a.operating_cost:
+        if market_estimate is not None and (not math.isfinite(market_estimate) or market_estimate < 0):
+            raise TransactionError("withdrawal requires a finite nonnegative market estimate")
+        if not hurdle_test and market_estimate is not None and not regulated:
+            if market_estimate+1e-8>=a.operating_cost:
                 raise TransactionError("withdrawal requires a below-cost unit-specific market estimate")
             if proposed_rent+1e-8>=a.operating_cost:
                 raise TransactionError("withdrawal requires a below-cost proposed rent")
@@ -160,6 +199,7 @@ class Transactions:
         a.withdrawn_market_estimate = pricing_market_estimate
         a.withdrawn = True
         a.withdrawn_month = city.month
+        a.earliest_reentry_month = self.withdrawal_reentry_month(a)
         a.asking_rent = 0.0
         self.emit("apartment_withdrawn", apartment_id=a.id, landlord_id=a.owner_id,
                   occupied=lease is not None, tenant_id=lease.tenant_id if lease else None,
@@ -168,10 +208,15 @@ class Transactions:
                   pricing_market_estimate=pricing_market_estimate,
                   market_minus_maintenance=market_estimate-a.operating_cost if market_estimate is not None else None,
                   previous_asking_rent=previous_asking_rent,previous_contract_rent=previous_contract_rent,
-                  withdrawal_rule=self.withdrawal_rule,
+                  withdrawal_rule="reservation_profit" if hurdle_test else ("stabilized_operating_loss" if regulated else self.withdrawal_rule),
+                  required_profit_pv=required_profit_pv, reservation_profit=a.reservation_profit,
+                  **({"earliest_reentry_month": a.earliest_reentry_month}
+                     if a.earliest_reentry_month > city.month else {}),
+                  **(dict(expected_receipts_pv=expected_receipts_pv, expected_expenses_pv=expected_expenses_pv,
+                          expected_operating_profit_pv=expected_receipts_pv-expected_expenses_pv) if regulated or hurdle_test else {}),
                   prospective_operating_profit=proposed_rent-a.operating_cost, reason=reason)
 
-    def announce_renovation(self, apartment_id, gain, cost, duration, cooldown):
+    def announce_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None):
         city = self.city
         a = city.apartments[apartment_id]
         lease = city.leases[apartment_id]
@@ -179,21 +224,25 @@ class Transactions:
         owner = city.landlords[a.owner_id]
         if (self.renovation_tenancy == "vacant_only" or lease.next_review_month != start
                 or lease.renewal_notice_month is not None or apartment_id in city.renovation_notices
-                or start < renovation_eligible_month(a, cooldown) or lease.tenant_id in city.committed_tenants()
+                or (full_target is None and start < renovation_eligible_month(a, cooldown)) or lease.tenant_id in city.committed_tenants()
+                or (full_target is not None and not (math.isfinite(full_target) and full_target > a.quality))
                 or not math.isfinite(cost) or not 0 <= cost <= owner.cash
                 or not math.isfinite(gain) or gain <= 0 or type(duration) is not int or duration < 1):
             raise TransactionError("invalid occupied renovation commitment")
         owner.cash -= cost
-        city.renovation_notices[apartment_id] = RenovationNotice(start, gain, duration, cost)
+        city.renovation_notices[apartment_id] = RenovationNotice(start, gain, duration, cost, full_target)
         self.emit("renovation_announced", apartment_id=a.id, landlord_id=owner.id, tenant_id=lease.tenant_id,
                   start_month=start, completion_month=start+duration, quality_gain=gain, escrow=cost,
                   cash_after=owner.cash)
 
-    def start_renovation(self, apartment_id, gain, cost, duration, cooldown):
+    def start_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, fixed_project=False):
         city = self.city
-        a = city.apartments[apartment_id]
+        dormant = apartment_id in city.reserve_apartments
+        a = city.reserve_apartments[apartment_id] if dormant else city.apartments[apartment_id]
         owner = city.landlords[a.owner_id]
-        if a.reserve_value is not None and not a.on_market:
+        if self.in_withdrawal_cooldown(a):
+            raise TransactionError("withdrawal cooldown must elapse before renovation can start")
+        if a.is_reserve and not a.on_market and not fixed_project:
             raise TransactionError("Reserve unit must enter the rental market before renovation")
         if a.renovation_end_month is not None or a.id in city.reserved_ids():
             raise TransactionError("renovating or reserved units cannot start renovation")
@@ -202,12 +251,14 @@ class Transactions:
         if a.id in city.leases and city.month < a.next_review_month:
             raise TransactionError("renovation cannot end an unexpired tenancy")
         eligible_from = renovation_eligible_month(a, cooldown)
-        if city.month < eligible_from:
+        if full_target is not None and (not fixed_project or not math.isfinite(full_target) or full_target <= a.quality):
+            raise TransactionError("invalid full renovation target")
+        if full_target is None and city.month < eligible_from:
             raise TransactionError("renovation eligibility date has not been reached")
         notice = city.renovation_notices.get(apartment_id)
         if self.renovation_notice_required and a.id in city.leases and notice is None:
             raise TransactionError("occupied renovation requires a funded notice before expiry")
-        if notice is not None and notice != RenovationNotice(city.month, gain, duration, cost):
+        if notice is not None and notice != RenovationNotice(city.month, gain, duration, cost, full_target):
             raise TransactionError("project differs from its funded renovation notice")
         if not math.isfinite(cost) or cost < 0 or (notice is None and owner.cash < cost):
             raise TransactionError("insufficient saved cash for renovation")
@@ -216,6 +267,12 @@ class Transactions:
         if any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
             raise TransactionError("pending commitments must be honored before renovation")
         # All validation precedes cash or lease mutation.
+        if dormant:
+            admit_reserve(city, a, self.policy.review_interval)
+            self.emit("reserve_activated", apartment_id=a.id, landlord_id=owner.id, neighborhood_id=a.neighborhood_id,
+                      reason="renovation investment", reservation_profit=a.reservation_profit)
+        elif a.withdrawn and fixed_project:
+            self.emit("apartment_reentered", apartment_id=a.id, landlord_id=owner.id, reason="renovation investment")
         cash_before = owner.cash
         if notice is None:
             owner.cash -= cost
@@ -234,6 +291,15 @@ class Transactions:
         a.opening_expected_wait = None
         a.floor_since_month = a.listing_start_month = None
         a.withdrawn = False
+        if fixed_project and not a.has_fixed_renovation_history:
+            a.last_ordinary_renovation_month = a.last_renovation_month
+            a.has_fixed_renovation_history = True
+        if full_target is None:
+            a.last_ordinary_renovation_month = city.month
+        a.renovation_target = full_target
+        a.construction_upkeep = fixed_project
+        a.withdrawn_month = a.withdrawn_profit_pv = a.withdrawn_market_estimate = None
+        a.earliest_reentry_month = None
         a.last_renovation_month = city.month
         a.renovation_end_month = city.month+duration
         a.renovation_quality_gain = gain
@@ -244,7 +310,8 @@ class Transactions:
                   eligible_from_month=eligible_from,
                   cost=cost, cash_before=cash_before, cash_after=owner.cash,
                   paid_from_escrow=cost if notice is not None else 0.,
-                  quality_gain=gain, current_quality=a.quality,
+                  quality_gain=gain, current_quality=a.quality, full_target=full_target,
+                  project_type="full" if full_target is not None else "incremental",
                   completion_month=a.renovation_end_month, occupied=lease is not None,
                   tenant_id=lease.tenant_id if lease else None)
 
@@ -286,11 +353,13 @@ class Transactions:
         old_rent = lease.rent
         tenant.notice_listings = None
         lease.rent = apartment.last_rent = rent
+        lease.market_priced = math.isinf(ceiling)
         lease.renewal_notice_month = lease.offered_renewal_rent = None
         lease.next_review_month = apartment.next_review_month = city.month + self.policy.review_interval
         regulated = self.policy.regulated(apartment)
         city.renewal_history.append(RentalRecord(city.month, tenant.id, apartment_id,
-                                                 apartment.neighborhood_id, rent, apartment.quality, regulated))
+                                                 apartment.neighborhood_id, rent, apartment.quality, regulated,
+                                                 market_priced=lease.market_priced))
         self.emit("rent_review", apartment_id=apartment_id, tenant_id=tenant.id,
                   old_rent=old_rent, rent=rent, occupied=True, regulated=regulated,
                   operating_cost=apartment.operating_cost, legal_ceiling=ceiling,

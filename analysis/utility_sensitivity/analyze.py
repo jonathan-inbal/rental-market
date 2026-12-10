@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT / "src"))
 from rental_abm.social_preferences import composition_score
 from rental_abm.attachment import attachment_bonus
 from rental_abm.commuting import commute_penalty
-from rental_abm.config import load_config
-from rental_abm.decisions.utility import IncomeSensitiveUtility, income_budget
+from rental_abm.config import load_config, load_saved_config
+from rental_abm.decisions.utility import IncomeSensitiveUtility, QualityCurve, income_budget
 from rental_abm.entities import Tenant
 from rental_abm.moving_cost import move_surcharge, moving_utility_consumption
 
@@ -34,7 +34,8 @@ def equivalent_premium(consumption, utility_gain, spending_coefficient):
 
 def controlled_trades(economy):
     mean_income, reference_rent = 6000, 2500
-    utility = IncomeSensitiveUtility(economy.income_preference_sensitivity, economy.spending_utility_multiplier)
+    utility = IncomeSensitiveUtility(economy.income_preference_sensitivity, economy.spending_utility_multiplier,
+                                     QualityCurve.from_settings(vars(economy)))
     utility.set_reference(mean_income, 1.0, {"desirability": 4.0})
     commuting = SimpleNamespace(
         month=60, displaced_sources={}, current_mean_income=mean_income, commute_initialized=True,
@@ -82,22 +83,24 @@ def controlled_trades(economy):
                                       "monthly_rent_equivalent", "basis"])
 
 
-def menu_diagnostics(experiment, months, source, economy, sample_size):
+def menu_diagnostics(experiment, months, source, sample_size):
     summary = pd.read_csv(experiment / "summary.csv")
     chosen = summary.loc[summary.immigration_rate.eq(.05) & summary.information_score.eq(.5)]
     rows = []
     for run in chosen.itertuples(index=False):
         folder = experiment / run.run_directory
+        economy = load_saved_config(folder).economy
         city = json.loads((folder/"initial_state.json").read_text())
+        curve = QualityCurve.from_settings(vars(economy), city.get("quality_income_ratios"), city.get("commute_times"))
         benchmark = city["outside_benchmark"]
         neighborhoods = pd.read_csv(folder/"neighborhoods.csv")
         monthly = pd.read_csv(folder/"monthly.csv").set_index("month")
         units = pd.read_csv(folder/"apartments.csv", usecols=[
             "month", "apartment_id", "neighborhood_id", "quality", "state", "occupied", "reserved",
             "available_from", "asking_rent"])
-        tenants = pd.read_csv(folder/"tenants.csv", usecols=[
+        tenants = pd.read_csv(folder/"tenants.csv", usecols=lambda key: key in [
             "month", "status", "apartment_id", "work_neighborhood_id", "base_income", "income", "alpha", "theta",
-            "demographic_group", "coethnic_preference"])
+            "demographic_group", "coethnic_preference", "quality_center_offset"])
         for month in months:
             loc = neighborhoods[neighborhoods.month.eq(month)].set_index("neighborhood_id")
             stock = units[units.month.eq(month)]
@@ -111,9 +114,11 @@ def menu_diagnostics(experiment, months, source, economy, sample_size):
             home_neighborhoods = stock.set_index("apartment_id").neighborhood_id
             quality_floor = min(stock.quality.min(), benchmark["quality"])
             neighborhood_floor = min(loc.desirability.min(), benchmark["attributes"]["desirability"])
+            if economy.utility_quality_reference is not None:
+                quality_floor, neighborhood_floor = economy.utility_quality_reference, economy.utility_attribute_reference
             ask = available.asking_rent.to_numpy()
             area = available.neighborhood_id.to_numpy()
-            quality = np.maximum(0, np.log(available.quality.to_numpy()/quality_floor))
+            q = available.quality.to_numpy()
             desirability = np.maximum(0, loc.loc[area].desirability.to_numpy() - neighborhood_floor)
             for tenant in residents.itertuples(index=False):
                 spending = income_budget(tenant.income, ask, fixed_expenses=economy.monthly_nonhousing_expenses)
@@ -134,7 +139,8 @@ def menu_diagnostics(experiment, months, source, economy, sample_size):
                 share = np.divide(matching, total, out=np.full(len(area), prior), where=total > 0)
                 components = {
                     "spending": economy.spending_utility_multiplier * (1-tenant.alpha) * np.log(spending[affordable]),
-                    "quality": (income_weight*tenant.alpha*quality)[affordable],
+                    "quality": (curve.contribution(q, tenant.alpha, tenant.quality_center_offset, relative_income)
+                                if curve else income_weight*tenant.alpha*np.maximum(0, np.log(q/quality_floor)))[affordable],
                     "desirability": (income_weight*ast.literal_eval(tenant.theta)["desirability"]*desirability)[affordable],
                     "commute": (-(1-tenant.alpha)*commute_scale/(1+commute_scale)*
                                 np.log1p(economy.commute_income_sensitivity*relative_income))[affordable],
@@ -149,7 +155,7 @@ def menu_diagnostics(experiment, months, source, economy, sample_size):
                 ranges = {f"{key}_utility_range": np.ptp(term) for key, term in components.items()}
                 lower_beta = score - .5*components["spending"]
                 higher_beta = score + .5*components["spending"]
-                housing_premium = components["quality"] + components["desirability"]
+                housing_premium = components["desirability"] if curve else components["quality"] + components["desirability"]
                 selected_quality = available.quality.to_numpy()[affordable]
                 income_scaling = {}
                 for exponent in INCOME_EXPONENTS:
@@ -176,7 +182,7 @@ def income_scaling_trades(economy):
     expenses = economy.monthly_nonhousing_expenses
     rows = []
     for exponent in INCOME_EXPONENTS:
-        utility = IncomeSensitiveUtility(exponent, economy.spending_utility_multiplier)
+        utility = IncomeSensitiveUtility(exponent, economy.spending_utility_multiplier, QualityCurve.from_settings(vars(economy)))
         utility.set_reference(city_income, 1.0, {"desirability": 4.0})
         for income in range(3000, 12001, 100):
             tenant = Tenant("example", income, .35, {"desirability": .45})
@@ -277,9 +283,9 @@ def main():
     trades = controlled_trades(economy)
     trades.to_csv(output/"controlled_tradeoffs.csv", index=False)
     plot_trades(trades, output)
-    menus = [menu_diagnostics(args.long_experiment, (60, 120, 240, 360), "archived 360-month runs", economy, 200)]
+    menus = [menu_diagnostics(args.long_experiment, (60, 120, 240, 360), "archived 360-month runs", 200)]
     if args.short_experiment:
-        menus.append(menu_diagnostics(args.short_experiment, (1, 12), "current 12-month checks", economy, 200))
+        menus.append(menu_diagnostics(args.short_experiment, (1, 12), "current 12-month checks", 200))
     menus = pd.concat(menus, ignore_index=True)
     menus.to_csv(output/"saved_listing_sensitivity.csv", index=False)
     scaling = income_scaling_trades(economy)

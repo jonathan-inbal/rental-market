@@ -82,6 +82,7 @@ class MarketSupportedWithdrawalTests(unittest.TestCase):
         self.assertFalse(a.withdrawn)
         self.assertEqual(a.asking_rent,100)
         a.withdrawn=True
+        s.city.month = s.transactions.withdrawal_reentry_month(a)
         s._reactivate_withdrawn({'N1':20,'N2':20})
         self.assertFalse(a.withdrawn)
         event=next(e for e in s.events if e['event']=='apartment_reentered')

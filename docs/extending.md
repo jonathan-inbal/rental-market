@@ -3,71 +3,53 @@
 The city presets use `LandlordAppraisal` to form feasible alternatives and `RentForecast` to discount them. Change the shared forecast there when a decision should apply to listings, renewals, investments and reserve entry. Each resolved configuration saves its regression coefficients. The funded-profit bid component receives two already-discounted operating values. [Landlord equations and fitting procedure](landlord-profit.md)
 
 
-## Separation of responsibilities
+## Where to change a decision
 
-- `entities.py`: dataclass state; no economic behavior.
-- `policies/`: legal rent ceilings, turnover rules, and buyout eligibility.
-- `decisions/`: pure behavioral calculations, with typed protocols in `interfaces.py`.
-- `market.py`: estimate market rents from completed transactions.
-- `transactions.py`: validate and apply moves/buyouts; reject before mutating state.
-- `simulation.py`: event order, renewals, exogenous shocks, and monthly settlement.
-- `metrics.py`, `storage.py`, `plotting.py`: measurement, persistence, visualization.
+| Decision | Active city rule | Implementation and alternatives |
+|---|---|---|
+| Monthly preference | `income_sensitive` | Both `income_sensitive` and `log_housing` use the spending, quality and amenity terms in [utility.py](../src/rental_abm/decisions/utility.py). |
+| Spendable income | `income_budget` | Income minus rent and configured fixed expenses. The same callable reaches input validation, binding leases and settlement. [Utility and budget](../src/rental_abm/decisions/utility.py) |
+| Attachment, moving, commute and composition | Additive attachment to home and neighborhood, temporary moving surcharge, commute penalty and target group share | Each has a single module with configurable coefficients. [Attachment](../src/rental_abm/attachment.py) · [Moving cost](../src/rental_abm/moving_cost.py) · [Commuting](../src/rental_abm/commuting.py) · [Composition](../src/rental_abm/social_preferences.py) |
+| Discovery and reservation | Uniform information-limited draw, `rent_margin_recall` at notice | The search module contains the draw, listing recall and early reservation test. `best_visible` selects historical behavior. The event loop supplies live availability and executes commitments. [Search](../src/rental_abm/decisions/search.py) |
+| Tenant forecasts and bargaining | `frozen` and `split_surplus` | Forecasts discount monthly utility and handle payment dates. Bargaining splits the feasible interval. [Valuation](../src/rental_abm/decisions/valuation.py) · [Bargaining](../src/rental_abm/decisions/bargaining.py) |
+| Landlord evidence and decisions | `pricing.opening_rent_rule = "shared_profit"`, `economy.renovation_evidence = "shared_profit"` | The appraisal combines owner-visible evidence, costs and legal constraints. The price forecast is shared across actions. Selecting only `components.pricing` does not replace the active appraisal. [Appraisal](../src/rental_abm/landlord_appraisal.py) · [Market evidence](../src/rental_abm/landlord_market.py) · [Price and cash forecast](../src/rental_abm/landlord_profit.py) |
+| Landlord vacancy beliefs | `pricing.vacancy_belief_rule` | Select the archive fit, a fixed heuristic or an owner-specific adaptive heuristic. Both heuristics use the same relative-rent and vacancy inputs and feed the same discounted valuation. [Learning rule and output](landlord-profit.md#switchable-landlord-beliefs-about-vacancy) · [Implementation](../src/rental_abm/vacancy_beliefs.py) |
+| Rent regulation | Selected by `run.scenario` | Legal ceilings, eligibility and the persistence of a cap belong to the policy. Coverage belongs to initialization. [Policies](../src/rental_abm/policies/__init__.py) |
+| Welfare | Willingness to pay against the configured reference | Resident welfare uses settled utility, and transfer accounting uses completed transactions. Matched-household income compensation is a separate calculation. [Rent inversion](../src/rental_abm/welfare.py) · [Matched accounts](../src/rental_abm/policy_comparison.py) |
 
-Decisions must not mutate city state. `DecisionContext` provides the current city and
-the relevant tenant/apartment IDs so extensions can use household history, networks,
-jobs, or neighborhood conditions without rewriting the event loop. The context's
-reference to City is read-only by convention; Python does not enforce deep immutability.
+The monthly clock in `simulation.py` sequences observations, offers, searches, commitments and settlement. `transactions.py` owns lease mutations and most related transfers. Valuations read the city through `DecisionContext`. Keep a hypothetical rent or buyout evaluation free of balance changes, reservations and random draws. Explicit generators supply randomness to discovery and queue order. [Component protocols](../src/rental_abm/decisions/interfaces.py)
 
-## Replace a component programmatically
+## Select or replace a utility
+
+For a different strength of the existing preference, set `spending_utility_multiplier`, `income_preference_sensitivity`, or the relevant attachment and commute parameters under `[economy]`. For a different built-in preference family, set `utility = "income_sensitive"` or `utility = "log_housing"` under `[components]`. With `income_sensitive`, `income_reference_mode = "initial"` uses the indexed opening mean. The `"current"` setting uses the resident mean. Hypothetical buyout income enters preferences during bargaining.
+
+To try a different functional form in Python, supply it when constructing the rules. This example uses a square-root spending term and the household's existing quality preference.
 
 ```python
-from rental_abm.config import load_config
+from math import inf, log, sqrt
+
+from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
 from rental_abm.decisions import make_rules
 from rental_abm.simulation import Simulation
 
-cfg = load_config("configs/example.toml")
-rules = make_rules(cfg)
 
-def alternative_search(apartments, limit, rng, *, context=None):
-    # For example, filter by context.city.tenants[context.tenant_id].
-    # Return only a subset of the available apartments passed in.
-    return sorted(apartments, key=lambda apartment: apartment.id)
+def alternative_utility(tenant, consumption, quality, attributes):
+    if consumption <= 0 or quality <= 0:
+        return -inf
+    amenity = sum(w * attributes.get(k, 0.) for k, w in tenant.theta.items())
+    return (1 - tenant.alpha) * sqrt(consumption) + tenant.alpha * log(quality) + amenity
 
-rules.search = alternative_search
-path = Simulation(cfg, rules=rules).run()
+
+cfg = load_config(DEFAULT_CONFIG_PATH)
+rules = make_rules(cfg, utility=alternative_utility)
+model = Simulation(cfg, rules=rules)
 ```
 
-For TOML selection, register a factory in the appropriate dictionary in
-`decisions/__init__.py` and put its key in `[components]`. Factories receive the full
-Config. For a custom valuation, the factory also receives the selected utility and
-consumption rules. If replacing those rules programmatically after `make_rules`,
-rebuild the valuation too, because it retains the references supplied at construction.
+`make_rules(cfg, utility=..., consumption=...)` binds the callables to the forecast at construction. Rebuild the rules to swap either later. A callable can also implement `with_income(tenant, consumption, quality, attributes, total_income)` to receive base income plus active and hypothetical buyout payments. The built-in array optimization applies to known implementations. Custom callables follow the month-by-month valuation.
 
-To add a policy, implement `RentPolicy`, then either pass it via `Simulation(...,
-policy=my_policy)` or register it in the policy factory and scenario validation.
+For a reusable TOML choice, add a named factory to the relevant [component registry](../src/rental_abm/decisions/__init__.py). Utility and budget factories receive the resolved config. Valuation factories also receive the selected utility and budget. A new spending functional form needs a corresponding willingness-to-pay inverse before it can produce the standard welfare table. The buyout Ask solver assumes the value of the move increases monotonically with payment on the feasible interval.
 
-The optional income_sensitive utility implements with_income in addition to the
-legacy callable signature. Forecasts pass actual total income (including proposed
-buyouts) through evaluate_utility; outside budget proxies retain actual preference
-income separately. Simulation refreshes set_reference with current resident income
-and common housing-premium anchors. Legacy four-argument utility functions remain
-supported without this optional method.
-
-## Current interfaces
-
-- Utility: `(tenant, consumption, quality, attributes) -> float`
-- Consumption: `(total_monthly_income, rent) -> consumption`
-- Search: `(available_apartments, limit, rng, *, context) -> list[Apartment]`
-- Pricing: `(market_estimate, operating_cost, legal_ceiling, *, context) -> rent`
-- Tenant value: `(tenant, rent, quality, attributes, *, transfer, start_month, context) -> discounted_value`
-- Landlord value: `(replacement_rent, renewal_rent, horizon, monthly_discount,
-  turnover_cost, *, context) -> Bid`
-- Bargaining: `(Ask, Bid, tenant_share, *, context) -> payment | None`
-
-The default Ask solver assumes tenant value is nondecreasing in payment and continuous
-on its feasible domain. If adding a nonmonotone or discontinuous preference/budget
-mechanism, replace that solver as well. Custom prices must be nonnegative and obey the
-legal ceiling; custom consumption must preserve the income-minus-rent budget. Keep stochastic draws on explicit generators for reproducibility.
+For a new legal regime, implement the [policy interface](../src/rental_abm/policies/base.py). A programmatically supplied policy can specify `cap_survives_turnover`, `annual_cap` and `review_interval` for forecasting successor contracts. Older policies without the first two attributes use the scenario convention and configured cap. Register a new scenario for TOML and sweep selection. [Review findings and verification](code-review.md)
 
 ## Data schema
 
@@ -96,10 +78,7 @@ reference rent must be positive. Alpha is strictly between zero and one.
 
 ## Planned economic extensions
 
-Possible separate extensions include evolving neighborhood attributes,
-search costs and networks, imperfect-information bargaining, risk-adjusted replacement
-occupancy, and market forecasts that anticipate future stabilization increases.
-They are not silently approximated as already implemented features.
+Possible extensions include an explicit time cost per search round and tenant information arriving through social networks. The current model already includes evolving neighborhood attributes, incomplete information and probabilistic replacement occupancy.
 
 ## Buyout income streams
 

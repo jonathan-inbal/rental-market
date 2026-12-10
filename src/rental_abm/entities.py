@@ -41,6 +41,8 @@ class Tenant:
     neighborhood_start_month: int | None = None
     notice_listings: dict[str, int | None] | None = None  # One notice-to-expiry search episode.
 
+    quality_center_offset: float | None = None  # Persistent taste in apartment-quality points.
+
     @property
     def departed(self):
         return self.status in ("migrated_out", "priced_out", "entry_rejected", "demographic_exit")
@@ -66,6 +68,7 @@ class Landlord:
     apartment_ids: list[str] = field(default_factory=list)
     work_neighborhood_id: str | None = None
     information_score: float | None = None
+    vacancy_belief_weights: tuple[float, float, float] | None = None
 
 
 @dataclass
@@ -102,9 +105,31 @@ class Apartment:
     reserve_first_lease_month: int | None = None
     opening_expected_wait: float | None = None  # Frozen for this vacancy spell.
 
+    reserve_stock: bool = False
+    reservation_profit_share: float | None = None
+    renovation_target: float | None = None  # Absolute completion quality of a full renovation.
+    construction_upkeep: bool = False
+    has_fixed_renovation_history: bool = False
+    last_ordinary_renovation_month: int | None = None
+    earliest_reentry_month: int | None = None  # Set once per withdrawal, retained in snapshots.
+
+    @property
+    def is_reserve(self):
+        return self.reserve_stock or self.reserve_value is not None
+
+    @property
+    def reservation_profit(self):
+        if self.reservation_profit_share is None:
+            return None
+        return self.reservation_profit_share * (self.operating_cost - self.maintenance_rent_surcharge)
+
+    @property
+    def upkeep_due(self):
+        return self.on_market or (self.renovation_end_month is not None and self.construction_upkeep)
+
     @property
     def state(self):
-        if self.reserve_value is not None and self.reserve_first_entry_month is None:
+        if self.is_reserve and self.reserve_first_entry_month is None:
             return "reserve"
         return "renovating" if self.renovation_end_month is not None else "withdrawn" if self.withdrawn else "on_market"
 
@@ -136,6 +161,7 @@ class Lease:
     next_review_month: int
     renewal_notice_month: int | None = None
     offered_renewal_rent: float | None = None  # None with a notice means no feasible offer.
+    market_priced: bool | None = None  # How the current rent was set at signing or last renewal.
 
 
 @dataclass
@@ -180,6 +206,7 @@ class RenovationNotice:
     gain: float
     duration: int
     cost: float
+    full_target: float | None = None
 
 
 @dataclass
@@ -223,6 +250,7 @@ class City:
     archived_tenants: dict[str, dict] = field(default_factory=dict)
     current_mean_income: float | None = None
     initial_mean_income: float | None = None
+    quality_income_ratios: tuple[float, float] | None = None
     utility_income_reference: float | None = None
     commute_initialized: bool = False
     core_neighborhood_id: str | None = None

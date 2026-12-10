@@ -32,23 +32,28 @@ def write_json(path, data, *, sort_keys=True):
     Path(path).write_text(json.dumps(json_safe(data), indent=2, sort_keys=sort_keys, allow_nan=False), encoding="utf-8")
 
 
+def create_output_directory(root, name):
+    """Create a fresh directory even when concurrent runs share a timestamp."""
+    root.mkdir(parents=True, exist_ok=True)
+    collision = 0
+    while True:
+        path = root / (name if collision == 0 else f"{name}_{collision:03d}")
+        try:
+            path.mkdir()
+            return path
+        except FileExistsError:
+            collision += 1
+
+
 class RunStore:
     def __init__(self, config, source_config=None, output_dir=None):
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
         root = Path(output_dir) if output_dir is not None else Path(config.run.save_dir)
-        root.mkdir(parents=True, exist_ok=True)
         name = f"{timestamp}_{config.run.scenario}_seed{config.run.seed}"
-        # Atomic creation also protects runs launched at an identical timestamp.
-        collision = 0
-        while True:
-            self.path = root / (name if collision == 0 else f"{name}_{collision:03d}")
-            try:
-                self.path.mkdir(exist_ok=False)
-                break
-            except FileExistsError:
-                collision += 1
+        self.path = create_output_directory(root, name)
         self.tables = {}
-        self.events = (self.path / "events.jsonl").open("w", encoding="utf-8", buffering=1)
+        # Large event histories from concurrent policies flush at the same monthly checkpoint as the CSVs.
+        self.events = (self.path / "events.jsonl").open("w", encoding="utf-8", buffering=64 * 1024)
         self.log = (self.path / "run.log").open("w", encoding="utf-8", buffering=1)
         self.event_id = 0
         self.manifest = dict(status="running", started_at=timestamp, scenario=config.run.scenario,
@@ -96,11 +101,11 @@ class RunStore:
         self.ensure_table("new_leases.csv", ["month", "tenant_id", "apartment_id", "neighborhood_id",
                                               "rent", "quality", "regulated", "reason", "listing_wait", "market_priced"])
         self.ensure_table("renovation_starts.csv", ["month", "apartment_id", "landlord_id",
-                                                   "quality_gain", "cost", "completion_month", "occupied"])
+                                                   "quality_gain", "project_type", "full_target", "cost", "completion_month", "occupied"])
         # Empty cities still publish valid, header-only agent tables.
         self.ensure_table("tenants.csv", ["month", "tenant_id", "status", "arrival_month", "entry_month", "exit_month",
                          "regulated", "demographic_group", "information_score",
-                         "head_age", "age_band", "immigration_source_id", "apartment_id", "income", "suburbs_affinity", "alpha", "theta", "work_neighborhood_id", "tenure_months", "attachment_utility_bonus", "neighborhood_tenure_months", "neighborhood_attachment_utility_bonus", "commute_minutes", "commute_utility_penalty", "utility_consumption", "base_income", "annuity_income",
+                         "head_age", "age_band", "immigration_source_id", "apartment_id", "apartment_quality", "income", "quality_center_offset", "suburbs_affinity", "alpha", "theta", "work_neighborhood_id", "tenure_months", "attachment_utility_bonus", "neighborhood_tenure_months", "neighborhood_attachment_utility_bonus", "commute_minutes", "commute_utility_penalty", "utility_consumption", "base_income", "annuity_income",
                          "coethnic_preference", "coethnic_share", "coethnic_utility_bonus", "rent", "consumption", "utility",
                          "retirement_month", "demographic_exit_month", "priced_out_cause", "suburbs_nonspending_utility", "suburbs_utility", "suburbs_spending", "continuation_value", "value_change_from_initial"])
         self.ensure_table("apartments.csv", ["month", "apartment_id", "owner_id", "neighborhood_id",
@@ -109,7 +114,7 @@ class RunStore:
                          "next_review_month", "available_from", "reserved", "withdrawn", "state", "renovation_end_month", "last_renovation_month",
                          "initial_renovation_eligible_month", "next_renovation_eligible_month",
                          "renovation_quality_gain", "last_degradation_month", "initial_wear_age_months",
-                         "next_degradation_month", "maintenance_paid", "reserve_value", "reserve_first_entry_month", "reserve_first_lease_month"])
+                         "next_degradation_month", "maintenance_paid", "reserve_value", "reservation_profit", "reservation_profit_share", "reserve_stock", "renovation_target", "reserve_first_entry_month", "reserve_first_lease_month"])
         self.ensure_table("landlords.csv", ["month", "landlord_id", "cash", "owned_count", "work_neighborhood_id", "information_score",
                          "gross_rental_income", "operating_costs", "operating_profit", "renovation_costs",
                          "buyout_payments", "turnover_costs", "rent_assessment", "total_expenses", "net_income_after_expenses", "escrow", "unactivated_reserve_rights"])
@@ -127,7 +132,8 @@ class RunStore:
 
     def append(self, name, row):
         row = json_safe(row)
-        self.ensure_table(name, list(row))
+        if name not in self.tables:
+            self.ensure_table(name, list(row))
         self.tables[name][1].writerow(row)
 
     def emit(self, event):
@@ -138,7 +144,7 @@ class RunStore:
             self.append("new_leases.csv", {k: event.get(k) for k in fields})
         elif event["event"] == "renovation_started":
             fields = self.tables["renovation_starts.csv"][1].fieldnames
-            self.append("renovation_starts.csv", {key: event[key] for key in fields})
+            self.append("renovation_starts.csv", {key: event.get(key) for key in fields})
 
     def checkpoint(self, month, metrics):
         for handle, _ in self.tables.values():

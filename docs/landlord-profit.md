@@ -2,13 +2,48 @@
 
 The standard city uses discounted unit cash flows for every landlord decision. Version 0.50 prices openings and renewals over one year plus expected vacancy. The tenancy forecast introduced in version 0.49 values a signed lease from the rent actually agreed and the observed histories of comparable tenancies. It predicts first signing, continuing occupancy, subsequent tenants and active upkeep separately. The checks below use completed offer and unit histories. [Active settings](../configs/city_900_units_540_households_360_months.toml) · [Forecast scores](../analysis/local_landlord_forecasts/tenancy_backtest.json) · [Fixed-city audit](../analysis/local_landlord_forecasts/tenancy_opening_audit.json)
 
+## Switchable landlord beliefs about vacancy
+
+Select `pricing.vacancy_belief_rule` in TOML or pass `--vacancy-belief-rule` to the single-run or comparison command. `fitted` selects the standard archive-fitted forecast. Both heuristic settings use the same forecast of the probability that tenants take a vacant unit at asking rent \(r\) during one monthly search round.
+
+\[
+p_i(r)=\operatorname{logit}^{-1}\!\left[a_i-b_i\log(r/R_i)-c_i(v_i-v_0)\right].
+\]
+
+Here \(R_i\) is the mean rent of quality-comparable transactions in the owner's neighborhood sample over the configured lookback (24 months in the standard city). The sample contains the latest signing or renewal of each visible unit. The subject unit is excluded. An empty quality band triggers the local mean and continuous quality adjustment. An empty signed sample triggers the same calculation on visible posted asks, followed by the owner's previous rent for their own unit. A peer listing with no observable reference supplies no training example. A one-cent numerical floor protects the logarithm.
+
+The competition measure \(v_i\) is the number of other visible vacancies with public asks at the opening snapshot, divided by the observer's information fraction times local on-market stock, including occupied and reserved rentals. The estimate is capped at one. An owner with zero information uses the reference vacancy for this feature. Each owner uses the same monthly comparable and inventory samples when quoting and when learning. The lease-up estimate flows into the ordinary discounted valuation for openings, rejected renewals, renovations, reserve admissions, re-entry and buyouts. Incumbent acceptance and cash flows conditional on a signed lease use the separate standard tenancy models.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `belief_intercept` | 0 | Initial log odds at the reference rent and vacancy |
+| `belief_price_weight` | 4 | Initial response to log relative asking rent |
+| `belief_vacancy_weight` | 4 | Initial response to local vacancy measured as a fraction |
+| `belief_reference_vacancy` | 0.10 | Reference vacancy |
+| `belief_learning_rate` | 0.20 | Monthly update step |
+| `belief_batch_damping` | 10 | Shrink a small monthly update toward zero |
+
+These are experimental starting parameters. At reference vacancy the initial monthly chance is 50% at the comparable rent and about 41% at a 10% premium. At the comparable rent and 20% vacancy it is about 40%.
+
+With `fixed_heuristic`, beliefs stay at the configured coefficients. With `adaptive_heuristic`, every landlord monitors their own posted vacancies and a reproducible random information-score fraction of peers' postings in each neighborhood where they hold property or reserve rights. Monitoring begins immediately before monthly tenant search. A newly signed lease or binding reservation is a success, an offer still available at the end of search is a failure, and an unconfirmed disappearance is censored. Continuing listings can supply one new observation per month per observer. Month-zero clearing supplies no training labels.
+
+For the \(n\) usable observations, write \(x=(1,-\log(r/R_i),-(v_i-v_0))\), \(w=(a_i,b_i,c_i)\) and \(y\in\{0,1\}\). Once the search round ends, update
+
+\[
+w_{i,t+1}=\Pi\left(w_{i,t}+\frac{\eta}{n+d}\sum_{j=1}^n x_j(y_j-p_j)\right).
+\]
+
+The projection \(\Pi\) keeps both slopes nonnegative. With no outcomes, the landlord keeps their previous coefficients. These are predictions for the offers actually observed. Market selection and shared peer observations limit a causal interpretation of the coefficients.
+
+Each heuristic run saves one row per owner per month in `landlord_learning.csv`. Counts, mean predicted take-up, realized take-up and Brier score use that month's pre-search predictions. Coefficients in that row apply from the next month. The listing events separately record each issuing owner's reference rent, vacancy gap and predicted take-up at the actual ask.
+
 ## Occupied-rent cap
 
 The standard multiple is `pricing.occupied_rent_cap_multiple = 1.20`. Take the arithmetic mean of the monthly contract rents actually paid on **all current leases** in the unit's neighborhood within ±1 quality point, including regulated tenancies and the subject lease at renewal. This ceiling uses the complete local contract register. The owner's information score governs the separate demand forecast. The register reflects departures and renovation displacements already processed before quoting.
 
 If the band is empty, use the neighborhood's current mean contract rent adjusted by 10% per quality point of difference from its mean quality, with a lower bound of zero. A neighborhood with no signed leases has no observed cap until its first contracts exist. The initial all-vacant market uses the configured opening procedure. The resulting contracts constrain the remaining opening listings.
 
-A vacant offer must satisfy the applicable cost floor, legal limit and occupied-rent cap. If the associated interval is empty, the owner makes no offer, pays active upkeep and continues the vacancy clock. The model checks again the next month. Unregulated units remain subject to their 24-month withdrawal deadline. For a renewal the occupied-rent cap permits the existing rent to continue, and an increase must respect both ceilings.
+A vacant offer must satisfy the applicable cost floor, legal limit and occupied-rent cap. If the interval is empty, the continuing-rental forecast has zero receipts and includes active upkeep. A stabilized vacancy withdraws when that forecast implies a loss. An unregulated vacancy with an empty interval continues its vacancy clock without an offer. The model checks again the next month. Unregulated units remain subject to their 24-month withdrawal deadline. For a renewal the occupied-rent cap permits the existing rent to continue, and an increase must respect both ceilings.
 
 ## Decisions before and after
 
@@ -16,10 +51,10 @@ A vacant offer must satisfy the applicable cost floor, legal limit and occupied-
 | --- | --- | --- |
 | New vacancy | Optimize 36 months at a single estimated wait. Keep the ask and subsequent occupancy constant when valuing it. Rivals supplied a full-inventory congestion signal. | Maximize expected receipts less upkeep over 12 months plus expected vacancy for each feasible ask. Use the owner's sample, the price actually posted in each forecast month, and possible withdrawal. |
 | Expiring lease | Take 98% of a six-month comparable ask, subject to incumbent rent, upkeep and legal restrictions. | Optimize over 12 months plus expected vacancy from rejection. Apply the legal ceiling and occupied-rent cap. An incumbent above the occupied-rent cap may renew at the current rent. |
-| Renovation | Estimate delays from completed local leases over three months. Value construction and then 240 additional operating months. | Compare upgrading with continuing for exactly 120 months from the decision. The feasible rent after completion comes from the ordinary rental pricing decision. Construction, subsequent vacancy, increased upkeep and the current-quality alternative all enter the comparison. |
-| First reserve admission | Enter when a capped estimated rent covered current upkeep plus a monthly outside-use value. Another vacant listing could qualify a unit on its own. | Compare 240 months of expected rental profit with keeping the unit in its alternative use. An observed local price and a strictly positive gain are required. |
-| Listing an admitted reserve | An unregulated unit retained a floor equal to the greater of 120% of upkeep and upkeep plus its alternative-use value. | Apply the ordinary listing floor. Alternative-use value enters first entry and re-entry only. |
-| Withdrawal and return | Six complete vacant months at the floor triggered withdrawal. Re-entry used a price comparison. | An unregulated unit withdraws after 24 complete, uninterrupted vacant rental months at any posted price. Re-entry requires positive discounted gain and an improvement from the lowest forecast since withdrawal. |
+| Renovation | Estimate delays from completed local leases over three months. Value construction and then 240 additional operating months. | Compare ordinary projects over 120 months and full renovations over 240 months. The feasible rent after completion comes from the ordinary rental pricing decision. Construction, subsequent vacancy, increased upkeep and the current-quality alternative all enter the comparison. |
+| First reserve admission | Enter when a capped estimated rent covered current upkeep plus a monthly outside-use value. Another vacant listing could qualify a unit on its own. | Use the ordinary listing window and the unit’s reservation-profit hurdle. Consider renovation if profitable at a higher quality. |
+| Listing an admitted reserve | An unregulated unit retained a floor equal to the greater of 120% of upkeep and upkeep plus its alternative-use value. | Apply the ordinary listing floor. Reservation profit governs participation in the rental market. |
+| Withdrawal and return | Six complete vacant months at the floor triggered withdrawal. Re-entry used a price comparison. | Every vacant listing can withdraw when operating profit falls below the hurdle. Unregulated vacancies also have a 24-month deadline. Re-entry requires evidence that the unit clears the hurdle. |
 | Buyout ceiling | Value the replacement-minus-renewal rent as a 20-year annuity with immediate replacement occupancy. | Use the same 240-month operating forecasts for the released unit and its no-deal alternative. Deduct the turnover fee and check spendable cash. The tenant's bargaining and payout rules continue to use their own parameters. |
 
 The time horizons are independent TOML settings. Rental and renewal use `pricing.opening_horizon_months` as the base term under `pricing.rental_horizon_rule = "term_plus_vacancy"`, projects use `economy.renovation_horizon_months`, reserve decisions use `pricing.reserve_horizon_months`, and the vacancy deadline is `pricing.vacancy_deadline_months`. Buyout horizons have their own settings. The four city-size presets use the shared rule. The resolved configuration also serializes fields for historical modes. In particular, the legacy six-month floor clock and three-month renovation evidence window do not control the active shared rule. Demonstration configurations and resolved historical snapshots retain their specified legacy mechanisms. [Appraisal callers](../src/rental_abm/landlord_appraisal.py) · [Configuration and archive loading](../src/rental_abm/config.py)
@@ -74,21 +109,28 @@ Version 0.50.1 evaluates the full price grid in one NumPy calculation. For each 
 
 ## Investment, withdrawal and re-entry
 
-An owner commits to project $j$ if spendable cash covers its cost $K_j$ and the incremental present value is positive,
+Minor and intermediate projects add one and two quality points for $15,000 and $40,000. They take one and three months respectively and share a 120-month cooldown. A full renovation sets the completed apartment to a chosen higher integer quality from 4 through 10. It takes eight months for every target and has independent eligibility, including for a quality-1 reserve. A project starting in month $m$ returns to the market in $m+1$, $m+3$ or $m+8$, respectively. Full renovation leaves the ordinary-project clock intact.
 
-$$V_{120}(\mathrm{upgrade}_j)-V_{120}(\mathrm{continue})-v^n K_j>0,$$
+For a full target `q = 4 + n`, the fixed upfront cost is
 
-where $v=(1+i_{\mathrm{monthly}})^{-1}$ and $n$ is zero for a vacant project or one for an occupied project with notice. Both alternatives run for 120 months from the decision. Both collect the same contract rent and pay the same upkeep during an occupied notice month, so this common flow cancels. The landlord reserves $K_j$ at notice and pays it when construction starts. A six-month project on an occupied home leaves at most 113 months to collect rent after the work.
+    K(q) = 100,000 + 10,000 n + 5,000 n(n+1)/2
 
-Continuing means offering renewal, maintaining the current listing with its remaining markdown and withdrawal clocks, or leaving a withdrawn unit idle. Upgrades cost 4, 10 or 20 times last rent for gains of 1, 2 or 3 points and take 2, 4 or 6 months. Foregone net income enters through the continuing path once. Target upkeep reflects quality, reassessment and wear before handover. Owners rank affordable projects by incremental NPV and recheck cash before each commitment. The vacant-only protection and stabilized withdrawal exemption still apply.
+Targets 4 through 10 therefore cost $100,000, $115,000, $135,000, $160,000, $190,000, $225,000 and $265,000. Costs are specified in model dollars. The landlord must have the cash at commitment. An occupied unit still requires a lawful lease ending and, under the standard rule, a funded advance notice.
 
-Let $A_k$ indicate active rental use at month $k$, including unsuccessful marketing. If a reserve fails to let before the unregulated deadline, it can return to its outside use. Admission requires
+The ordinary-project horizon is 120 months from the decision and the full-project horizon is 240. Both include construction, vacancy after handover, quality-specific operating costs, periodic rent assessments, legal rent caps and discounted receipts. Continuing the tenancy, listing as-is or leaving the unit dormant provides the applicable baseline. A positive project NPV must also cover the unit’s reservation-profit stream after paying the upfront bill and upkeep. Landlords rank affordable improvements by incremental NPV divided by the discounted annuity factor for that project’s horizon. The highest monthly-equivalent gain is funded first and available cash is rechecked for each subsequent commitment.
 
-$$
-G=V_{240}(\mathrm{list})-\sum_{k=1}^{240}v^k E[A_k]V_{\mathrm{alt},k}>0 .
-$$
+Original stock draws a reservation-profit share uniformly between 0.10 and 0.40. Reserve stock draws between 0.50 and 2.00 and starts at quality 1. Each share is drawn once by seed and unit ID. Its dollar value each month equals that share times the unit’s current fixed upkeep. The separate local-rent assessment is an operating expense. With the standard $200 base, the initial reserve therefore requires $500–$2,000 in monthly profit.
 
-The opportunity value is a forgone benefit. Admitted reserves and original rentals use the same floor rules. At withdrawal the owner records the gain from starting a fresh spell. Re-entry requires observed local prices and $G>\max(0,G_{\mathrm{low}})$, where $G_{\mathrm{low}}$ is the lowest estimate since the failed spell. An original withdrawn rental uses the ordinary rental pricing window and zero outside-use income. A reserve uses 240 months and its own outside-use income. A listing first offered in month 1 is eligible for withdrawal before search in month 25. Month-zero matching consumes no calendar month.
+Owners use their usual price-dependent vacancy and rent forecast when comparing immediate listing with keeping a unit off market. The hurdle is discounted over the expected months of rental operation, including vacancies while offered. A vacant listing with forecast operating profit below the hurdle withdraws even when its profit is positive. This applies to every policy and both stock origins. Unregulated listings also retain the 24-month deadline. Firm reservations and existing leases are honored. A withdrawn unit or dormant reserve can enter as-is or via a cash-funded profitable renovation. An unactivated or withdrawn unit incurs no upkeep until it enters or construction begins. The reservation profit is a decision threshold. It is recorded separately from cash expenses.
+
+After withdrawal in month $w$, the unit can next qualify for direct re-entry or start a renovation in month $w+C$. Each withdrawal draws $C$ uniformly from the integers 6 through 18. Set the inclusive bounds with `pricing.withdrawal_cooldown_months = [6, 18]`, or supply one integer for a fixed delay. The model saves the eligibility month and uses the run seed, apartment ID and withdrawal month to reproduce the draw across policies. The usual profitability and funding checks apply once the delay expires. The clock applies to original rentals and previously admitted reserves. A never-admitted reserve remains eligible for its first investment decision. An opening snapshot with an undated withdrawal counts from month zero.
+
+For discount factor `v` and project horizon `H`, the monthly-equivalent gain is
+
+    (project operating PV − best feasible as-is operating PV − v^notice × upfront cost)
+    / sum(v^t for t=1…H)
+
+The occupied notice month is common to both paths. Each construction month carries upkeep without rent. The owner uses the same leasing probabilities, legal caps, markdowns, and local evidence as the rent-setting forecast. The first signing date remains uncertain after construction ends.
 
 The buyout maximum is $\max(0,\min(\mathrm{cash},V_{\mathrm{release}}-V_{\mathrm{no\ deal}})-\mathrm{turnover\ fee})$. The standard ordinary-choice protocol pays only tenants who would stay without compensation. The no-deal cash flow in the bid is therefore conditional on renewal at the actual offer. If the chance of reaching bargaining is $p$, it multiplies both the incremental benefit and the conditional payment and cancels from the ceiling. An ordinary renewal forecast averages the acceptance and rejection paths. Cash is rechecked at the tenant's turn. This is owner decision accounting. The published tenant and producer welfare measures keep their separate accounting conventions.
 
@@ -133,11 +175,11 @@ For new standard runs, `landlord_profit_forecast_errors.csv` counts offers and f
 
 ## Opening stock, reserve values and price discovery
 
-The 900 opening rentals are split evenly over nine neighborhoods. The saved single-run city examined below designated 450 original units and 450 reserve units for stabilization. A policy sweep can override that share. The seeded portfolio allocation gives 90 owners ten random opening properties each. The reserve clones the physical neighborhood and opening-quality distribution and shuffles an additional ten rights to each owner. Initial wear and renovation clocks are independently assigned by unit identity. The 900 dormant units enter their owners' portfolios as active rentals only upon admission. The suburban occupancy denominator starts with the 900 original rentals and expands irrevocably with each first admission. [Ownership](../src/rental_abm/initialization.py) · [Reserve generation and diagnostics](../src/rental_abm/reserve.py)
+The 900 opening rentals are split evenly over nine neighborhoods. The saved single-run city examined below designated 450 original units and 450 reserve units for stabilization. A policy sweep can override that share. The seeded portfolio allocation gives 90 owners ten random opening properties each. The reserve starts at quality 1 in the same neighborhoods, with ten randomly assigned rights per owner. Initial wear and renovation clocks are independently assigned by unit identity. The 900 dormant units enter their owners' portfolios as active rentals only upon admission. The suburban occupancy denominator starts with the 900 original rentals and expands irrevocably with each first admission. [Ownership](../src/rental_abm/initialization.py) · [Reserve generation and diagnostics](../src/rental_abm/reserve.py)
 
-Opening rents are five times fixed monthly upkeep, $5\times 200(0.75+0.5q)$. Quality 3, 5 and 7 therefore produce $2,250, $3,250 and $4,250. The initial 15% lease-based assessment is applied after matching. Households search with their information scores. Unwilling applicants are replaced until 540 willing households have city homes, with initial leases of 1–12 months. Reconsideration permits changes at existing prices. The standard preset disables the extra price-discovery rounds. That optional procedure discounts every remaining vacancy repeatedly even after the population target is filled. Those mechanisms represent different starting economies.
+Opening proposals are twice banded fixed monthly upkeep. Qualities 3, 5 and 7 give $990, $900 and $900 respectively. The initial 15% lease-based assessment is applied after matching. Households search with their information scores. Unwilling applicants are replaced until 540 willing households have city homes, with initial leases of 1–12 months. Reconsideration permits changes at existing prices. The standard preset disables the extra price-discovery rounds. That optional procedure discounts every remaining vacancy repeatedly even after the population target is filled. Those mechanisms represent different starting economies.
 
-For the reserve draw, $R_0$ is the quality-comparable mean of opening *advertised* rents and $C_0$ is upkeep including the assessed charge. The monthly outside-use value is $\max(0,R_0-C_0)(1+P)$. The synthetic premium $P$ is lognormal with median 0.40 and tenth percentile 0.15, so $\sigma=\log(0.40/0.15)/\Phi^{-1}(0.90)$. This construction assigns every positive-margin reserve a positive premium over its opening rental margin. The archived parameters establish the implementation. Their original authorship and empirical calibration are unverified.
+In the archived opening-margin rule examined below, $R_0$ is the quality-comparable mean of opening *advertised* rents and $C_0$ is upkeep including the assessed charge. The monthly outside-use value is $\max(0,R_0-C_0)(1+P)$. The synthetic premium $P$ is lognormal with median 0.40 and tenth percentile 0.15, so $\sigma=\log(0.40/0.15)/\Phi^{-1}(0.90)$. This construction assigns every positive-margin reserve a positive premium over its opening rental margin. The archived parameters establish the implementation. Their original authorship and empirical calibration are unverified.
 
 | Saved opening city, dollars per month | 10th percentile | Median | 90th percentile |
 | --- | ---: | ---: | ---: |

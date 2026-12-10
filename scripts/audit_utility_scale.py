@@ -17,6 +17,9 @@ import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from rental_abm.social_preferences import composition_score
+from rental_abm.commuting import commute_disutility
+from rental_abm.decisions.utility import QualityCurve, spending_weight
+from rental_abm.report_window import reported_months
 
 TERMS=['spending','quality','neighborhood','commute','affinity','attachment','neighborhood_attachment','coethnic']
 
@@ -24,46 +27,79 @@ TERMS=['spending','quality','neighborhood','commute','affinity','attachment','ne
 def audit(run, output=None, sample_size=200):
     run=Path(run);out=Path(output) if output else run/'analysis'/'utility_scale'
     out.mkdir(parents=True,exist_ok=True)
-    settings=json.loads((run/'config_resolved.json').read_text())['economy']
+    cfg=json.loads((run/'config_resolved.json').read_text())
+    settings=cfg['economy']
+    if cfg['components']['utility'] != 'income_sensitive' or cfg['components']['consumption'] != 'income_budget':
+        raise ValueError('The component audit requires income_sensitive utility and income_budget.')
     fixed_expenses = settings.get('monthly_nonhousing_expenses', 0.0)
+    multiplier = settings.get('spending_utility_multiplier', 1.0)
     initial=json.loads((run/'initial_state.json').read_text())
-    benchmark=initial['outside_benchmark']
-    monthly=pd.read_csv(run/'monthly.csv').set_index('month')
+    curve = QualityCurve.from_settings(settings, initial.get('quality_income_ratios'), initial['commute_times'])
+    def quality_value(q, alpha, offset, ratio, floor):
+        if curve:
+            return curve.contribution(q, alpha, offset, ratio)
+        return alpha * ratio**settings['income_preference_sensitivity'] * np.maximum(0., np.log(q/floor))
+    benchmark = initial.get('outside_benchmark') if settings['outside_option_mode'] == 'initial_average' else None
+    benchmark = benchmark or {'quality': settings['outside_quality'], 'attributes': settings['outside_attributes']}
+    monthly=reported_months(run).set_index('month')
+    if monthly.empty:
+        raise ValueError('The run has no settlement months after its reporting burn-in.')
     benchmark_income=benchmark.get('income')  # Present only in older runs.
     reference_income=monthly.get('suburbs_reference_income')
     if reference_income is None and benchmark_income is not None:
         reference_income=pd.Series(benchmark_income,index=monthly.index)
     income_reference = monthly.get('utility_income_reference', monthly.city_mean_income)
-    apartments=pd.read_csv(run/'apartments.csv')
+    apartments=pd.read_csv(run/'apartments.csv',usecols=['month','apartment_id','neighborhood_id','quality',
+                             'state','tenant_id','reserved','available_from','asking_rent'])
     neighborhoods=pd.read_csv(run/'neighborhoods.csv')
-    tenants=pd.read_csv(run/'tenants.csv')
-    residents=tenants[tenants.status=='resident'].copy()
+    needed = {'month','status','tenant_id','theta','apartment_id','alpha','income','rent','annuity_income',
+              'consumption','utility','commute_utility_penalty','demographic_group','work_neighborhood_id',
+              'suburbs_affinity','quality_center_offset','coethnic_preference','coethnic_utility_bonus','attachment_utility_bonus',
+              'neighborhood_attachment_utility_bonus','retirement_month'}
+    tenants=pd.read_csv(run/'tenants.csv',usecols=lambda column: column in needed)
+    residents=tenants[tenants.status.eq('resident') & tenants.month.isin(monthly.index)].copy()
+    if residents.empty:
+        raise ValueError('The reporting window contains no resident-months to audit.')
     theta={tid:ast.literal_eval(text).get('desirability',0) for tid,text in
            tenants[['tenant_id','theta']].drop_duplicates('tenant_id').itertuples(index=False,name=None)}
     residents['theta_d']=residents.tenant_id.map(theta)
-    qfloor=apartments.groupby('month').quality.min().clip(upper=benchmark['quality'])
-    dfloor=neighborhoods.groupby('month').desirability.min().clip(upper=benchmark['attributes']['desirability'])
-    resident=residents.merge(apartments[['month','apartment_id','neighborhood_id','quality']],on=['month','apartment_id'])
-    resident=resident.merge(neighborhoods[['month','neighborhood_id','desirability']],on=['month','neighborhood_id'])
+    if settings.get('utility_quality_reference') is None:
+        qfloor=apartments.loc[apartments.state.ne('reserve')].groupby('month').quality.min()
+        dfloor=neighborhoods.groupby('month').desirability.min()
+        if initial.get('outside_benchmark'):
+            qfloor=qfloor.clip(upper=benchmark['quality'])
+            dfloor=dfloor.clip(upper=benchmark['attributes']['desirability'])
+    else:
+        qfloor=pd.Series(settings['utility_quality_reference'], index=monthly.index)
+        dfloor=pd.Series(settings['utility_attribute_reference'], index=monthly.index)
+    resident=residents.merge(apartments[['month','apartment_id','neighborhood_id','quality']],
+                             on=['month','apartment_id'], how='left', validate='many_to_one')
+    resident=resident.merge(neighborhoods[['month','neighborhood_id','desirability']],
+                            on=['month','neighborhood_id'], how='left', validate='many_to_one')
     ratio=resident.income/resident.month.map(income_reference)
     scale=ratio**settings['income_preference_sensitivity']
-    resident['spending']=settings.get('spending_utility_multiplier',1.0)*(1-resident.alpha)*np.log(resident.consumption)
-    resident['quality_term']=resident.alpha*scale*np.maximum(0,np.log(resident.quality/resident.month.map(qfloor)))
+    resident['spending']=spending_weight(resident.alpha, multiplier)*np.log(resident.consumption)
+    resident['quality_term']=quality_value(resident.quality, resident.alpha,
+        resident.get('quality_center_offset', 0.), ratio, resident.month.map(qfloor))
     resident['neighborhood'] = resident.theta_d*scale*np.maximum(0,resident.desirability-resident.month.map(dfloor))
     resident['commute']=-resident.commute_utility_penalty
     resident['attachment']=resident['attachment_utility_bonus'].fillna(0) if 'attachment_utility_bonus' in resident else 0.0
     resident['neighborhood_attachment'] = resident.get('neighborhood_attachment_utility_bonus', 0.)
     resident['coethnic']=resident['coethnic_utility_bonus'].fillna(0) if 'coethnic_utility_bonus' in resident else 0.0
-    error=np.abs(resident.spending+resident.quality_term+resident.neighborhood+resident.commute+resident.attachment+resident.neighborhood_attachment+resident.coethnic-resident.utility).max()
+    errors=np.abs(resident.spending+resident.quality_term+resident.neighborhood+resident.commute+resident.attachment+resident.neighborhood_attachment+resident.coethnic-resident.utility)
+    if not np.isfinite(errors).all():
+        raise ValueError('A resident-month is missing finite utility or matching housing data.')
+    error=errors.max()
     if error>1e-9:raise AssertionError(f'Utility reconstruction mismatch: {error}')
     levels=[]
     for term,column in [('spending','spending'),('quality','quality_term'),('neighborhood','neighborhood'),('commute','commute'),('affinity','suburbs_affinity'),('attachment','attachment'),('neighborhood_attachment','neighborhood_attachment'),('coethnic','coethnic')]:
         values=resident[column].to_numpy()
         levels.append(dict(term=term,p10=float(np.quantile(values,.1)),median=float(np.median(values)),p90=float(np.quantile(values,.9)),median_absolute=float(np.median(np.abs(values)))))
     pd.DataFrame(levels).to_csv(out/'monthly_component_levels.csv',index=False)
-    commute=initial['commute_times'];rng=np.random.default_rng(753)
+    commute=initial['commute_times']
     spans=[];city_suburb=[];flips=[];profiles=[]
-    months=[month for month in (1,12,60,120,240,360) if month in monthly.index]
+    resident_months = set(resident.month)
+    months=sorted(({1,12,60,120,240,360} & resident_months) | {max(resident_months)})
     for month in months:
         a=apartments[apartments.month==month].set_index('apartment_id')
         n=neighborhoods[neighborhoods.month==month].set_index('neighborhood_id')
@@ -83,10 +119,11 @@ def audit(run, output=None, sample_size=200):
             feasible=consumption>0
             if not feasible[0]:raise AssertionError('Incumbent unexpectedly infeasible')
             desirability=np.array([n.loc[nid,'desirability'] if nid!='suburbs' else benchmark['attributes']['desirability'] for nid in nids])
-            times=np.array([commute[nid][t.work_neighborhood_id] for nid in nids])/60
+            working = pd.notna(t.work_neighborhood_id) and not (getattr(t, 'retirement_month', np.nan) <= month)
+            minutes = (np.array([commute[nid][t.work_neighborhood_id] for nid in nids])
+                     if settings.get('commuting_enabled') and working else np.zeros(len(nids)))
             relative=t.income/income_reference.loc[month]
             income_scale=relative**settings['income_preference_sensitivity']
-            x=settings['commute_utility_strength']*times
             group=getattr(t,'demographic_group',None)
             weights=settings.get('demographics',{}).get('pop_dist',[.25]*4)
             prior=weights['ABCD'.index(group)]/sum(weights) if group in ('A','B','C','D') else 0.0
@@ -100,10 +137,11 @@ def audit(run, output=None, sample_size=200):
                     if total>0:share=count/total
                 shares.append(share)
             components=np.column_stack([
-                settings.get('spending_utility_multiplier',1.0)*(1-t.alpha)*np.log(np.maximum(consumption,np.finfo(float).tiny)),
-                t.alpha*income_scale*np.maximum(0,np.log(qualities/qfloor.loc[month])),
+                spending_weight(t.alpha, multiplier)*np.log(np.where(feasible, consumption, 1.)),
+                quality_value(qualities, t.alpha, getattr(t, 'quality_center_offset', 0.), relative, qfloor.loc[month]),
                 theta[t.tenant_id]*income_scale*np.maximum(0,desirability-dfloor.loc[month]),
-                -(1-t.alpha)*x/(1+x)*np.log1p(settings['commute_income_sensitivity']*relative),
+                -commute_disutility(minutes, t.alpha, t.income, income_reference.loc[month],
+                                    settings['commute_utility_strength'], settings['commute_income_sensitivity']),
                 np.array([0.]*(len(ids)-1)+[t.suburbs_affinity]),
                 np.array([getattr(t,'attachment_utility_bonus',0.)]+[0.]*(len(ids)-1)),
                 np.array([getattr(t, 'neighborhood_attachment_utility_bonus', 0.) if nid == home.neighborhood_id else 0. for nid in nids]),
@@ -123,7 +161,7 @@ def audit(run, output=None, sample_size=200):
                 for k,term in enumerate(TERMS):
                     city_suburb.append(dict(month=month,tenant_id=t.tenant_id,term=term,absolute_difference=float(abs(components[city_best,k]-components[suburb,k]))))
             profiles.append(dict(month=month,tenant_id=t.tenant_id,options=len(valid_ids),best_location='suburbs' if is_suburb[best] else 'city',suburbs_feasible=bool(is_suburb.any())))
-    span=pd.DataFrame(spans);differences=pd.DataFrame(city_suburb);flip=pd.DataFrame(flips)
+    span=pd.DataFrame(spans);differences=pd.DataFrame(city_suburb,columns=['month','tenant_id','term','absolute_difference']);flip=pd.DataFrame(flips)
     summary=[]
     for term in TERMS:
         d=span[span.term==term]['range'];cs=differences[differences.term==term].absolute_difference;f=flip[flip.term==term]
@@ -139,15 +177,19 @@ def audit(run, output=None, sample_size=200):
     pd.DataFrame(profiles).to_csv(out/'snapshot_profiles.csv',index=False)
     # Controlled examples: these compare genuine utility changes at fixed income.
     alpha=.35;weight=.45;income=6000;rent=3000;consumption=income-rent-fixed_expenses
-    penalty=lambda minutes:(1-alpha)*(1.5*minutes/60)/(1+1.5*minutes/60)*math.log(2)
-    scenarios=[('Rent rises by 1,000',settings.get('spending_utility_multiplier',1.0)*(1-alpha)*math.log((consumption-1000)/consumption)),
-               ('Quality rises from 5 to 6',alpha*math.log(6/5)),
-               ('Quality rises from 5 to 8',alpha*math.log(8/5)),
+    def penalty(minutes):
+        return commute_disutility(minutes, alpha, income, income, settings['commute_utility_strength'],
+                                  settings['commute_income_sensitivity']) if settings.get('commuting_enabled') else 0.
+    def quality_gain(q):
+        return quality_value(q, alpha, 0., 1., 1.) - quality_value(5, alpha, 0., 1., 1.)
+    scenarios=[('Rent rises by 1,000',spending_weight(alpha, multiplier)*math.log((consumption-1000)/consumption)),
+               ('Quality rises from 5 to 6',quality_gain(6)),
+               ('Quality rises from 5 to 8',quality_gain(8)),
                ('Desirability rises from 5 to 7',weight*2),
                ('Commute rises from 30 to 60 minutes',-(penalty(60)-penalty(30))),
                ('Commute rises from 10 to 90 minutes',-(penalty(90)-penalty(10))),
                ('Suburbs affinity of +1 versus neutral',1.)]
-    examples=[dict(change=name,monthly_utility_change=value,extra_rent_equivalent=consumption*(1-math.exp(-abs(value)/(settings.get('spending_utility_multiplier',1.0)*(1-alpha))))) for name,value in scenarios]
+    examples=[dict(change=name,monthly_utility_change=value,extra_rent_equivalent=consumption*(1-math.exp(-abs(value)/spending_weight(alpha, multiplier)))) for name,value in scenarios]
     pd.DataFrame(examples).to_csv(out/'controlled_examples.csv',index=False)
     fig,axes=plt.subplots(1,2,figsize=(13,5),layout='constrained')
     axes[0].bar(TERMS,[entry['median_absolute'] for entry in levels],color='#277DA8')

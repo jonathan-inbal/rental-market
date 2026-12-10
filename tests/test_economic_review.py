@@ -1,4 +1,5 @@
 import math
+import json
 import unittest
 from copy import deepcopy
 from dataclasses import replace
@@ -11,12 +12,25 @@ from common import Simulation, config
 from rental_abm.commuting import commute_minutes
 from rental_abm.entities import BuyoutIncomeStream, RentalRecord, Tenant
 from rental_abm.lifecycle import initialize_lifecycle
-from rental_abm.policy_comparison import common_suburban_price, paired_income_gain
+from rental_abm.policy_comparison import common_suburban_price, paired_income_gain, save_matched_accounts
 from rental_abm.renovations import renovation_options
 from rental_abm.transactions import TransactionError
 
 
 class EconomicReviewTests(unittest.TestCase):
+    def test_matched_welfare_checks_utility_of_every_policy(self):
+        with TemporaryDirectory() as root:
+            paths = []
+            for name, utility in (("free_market", "income_sensitive"), ("stabilized", "log_housing")):
+                path = Path(root) / name
+                path.mkdir()
+                cfg = config(name, utility_quality_reference=1., spending_utility_multiplier=2.).as_dict()
+                cfg["components"]["utility"] = utility
+                (path / "config_resolved.json").write_text(json.dumps(cfg))
+                paths.append(path)
+            with self.assertRaisesRegex(ValueError, "stabilized"):
+                save_matched_accounts(paths, root)
+
     def test_six_completed_vacant_months_then_observed_recovery(self):
         cfg = config("free_market")
         sim = Simulation(replace(cfg, pricing=replace(cfg.pricing, withdrawal_rule="vacancy_clock")))
@@ -34,7 +48,7 @@ class EconomicReviewTests(unittest.TestCase):
         self.assertTrue(unit.withdrawn)
         sim._reactivate_withdrawn(market)
         self.assertTrue(unit.withdrawn)
-        sim.city.month = 8
+        sim.city.month = 13
         sim._reactivate_withdrawn({"N2": 200., "N1": 200.})
         self.assertFalse(unit.withdrawn)
         self.assertIsNone(unit.floor_since_month)

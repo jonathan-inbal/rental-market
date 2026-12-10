@@ -81,4 +81,4 @@ class InitialCityChoiceTests(unittest.TestCase):
         cfg=load_config(DEFAULT_CONFIG_PATH)
         self.assertEqual(cfg.run.initial_population_mode,'city_choice')
         self.assertTrue(cfg.run.comparison_shared_initialization)
-        self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,5)
+        self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,2)

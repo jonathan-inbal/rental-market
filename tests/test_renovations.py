@@ -29,10 +29,10 @@ class RenovationTests(unittest.TestCase):
         owner = s.city.landlords[a.owner_id]
         owner.cash = 100000
         options = renovation_options(s.city, a, s.config.economy, s.policy)
-        self.assertEqual(len(options), 3)
+        self.assertEqual([(option.gain, option.duration) for option in options], [(1, 1), (2, 3)])
         rate = s.config.economy.monthly_discount_rate
         for option in options:
-            self.assertEqual(option.cost, a.last_rent*{1:4, 2:10, 3:20}[option.gain])
+            self.assertEqual(option.cost, a.last_rent*{1:4, 2:10}[option.gain])
             self.assertAlmostEqual(option.expected_rent, 1000*(a.quality+option.gain))
             maintenance = a.operating_cost*(a.quality+option.gain)/a.quality
             self.assertAlmostEqual(option.expected_maintenance, maintenance)
@@ -94,6 +94,18 @@ class RenovationTests(unittest.TestCase):
         r = historical.monthly_discount_rate
         self.assertAlmostEqual(option.present_value, option.monthly_gain/r/(1+r)**option.duration)
 
+    def test_historical_menu_survives_new_construction_times(self):
+        raw = config().as_dict()
+        e = raw["economy"]
+        for field in ("renovation_rent_multipliers", "renovation_quality_gains",
+                      "renovation_durations", "full_renovation_duration"):
+            del e[field]
+        with TemporaryDirectory() as folder:
+            (Path(folder)/"config_resolved.json").write_text(json.dumps(raw))
+            historical = load_saved_config(folder).economy
+        self.assertEqual(list(historical.renovation_quality_gains), [1, 2, 3])
+        self.assertEqual(list(historical.renovation_durations), [2, 4, 6])
+
     def test_small_upgrade_gain_is_rejected_despite_large_total_rent(self):
         from rental_abm.policies import make_policy
 
@@ -150,7 +162,7 @@ class RenovationTests(unittest.TestCase):
         for option in options:self.assertAlmostEqual(option.expected_rent,1000*(a.quality+option.gain))
 
     def test_downtime_completion_quality_maintenance_and_cooldown(self):
-        for gain,duration in ((1,2),(2,4),(3,6)):
+        for gain,duration in ((1,1),(2,3)):
             s=self.simulation();a=s.city.apartments['A6']
             oldq,oldcost=a.quality,a.operating_cost
             s.transactions.start_renovation(a.id,gain,100,duration,120)
@@ -208,11 +220,12 @@ class RenovationTests(unittest.TestCase):
 
     def test_withdrawn_units_can_renovate_and_reservations_are_protected(self):
         s=self.simulation();a=s.city.apartments['A6'];a.withdrawn=True
+        s.city.month = s.transactions.withdrawal_reentry_month(a)
         s.transactions.start_renovation(a.id,1,100,2,120)
         self.assertFalse(a.withdrawn);self.assertEqual(a.state,'renovating')
         s.city.assert_invariants()
         from rental_abm.entities import PendingMove
-        s.city.pending_moves.append(PendingMove('T1','A1','A4',1000,2))
+        s.city.pending_moves.append(PendingMove('T1','A1','A4',1000,s.city.month+1))
         with self.assertRaises(TransactionError):s.transactions.start_renovation('A4',1,100,2,120)
 
     def test_stabilized_legal_cap_limits_expected_rent(self):

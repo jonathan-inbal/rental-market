@@ -30,14 +30,17 @@ Let \(Y\) be the household's monthly base income plus active buyout installments
 C       = Y − R − E
 k       = spending_multiplier × (1 − α)
 scale   = (Y / Y₀(t))^γ
-housing = α [ln(q / q₀)]₊ + Σ θⱼ [zⱼ − z₀]₊
-U       = k ln(C) + scale × housing + attachment + coethnic_bonus
+quality = A (q − c) / (q + s)
+U       = k ln(C) + quality + scale × Σ θⱼ [zⱼ − z₀]₊
+          + home_attachment + neighborhood_attachment + coethnic_bonus
           + suburban_affinity × 1{suburbs} − commute_penalty
 ```
 
-A nonpositive spending balance makes the option infeasible. The new fixed origins are `utility_quality_reference = 1` and `utility_attribute_reference = 0`. With the default coefficient of 2, a populated neighborhood's desirability is \(5+2\ln(\bar Y_n/Y_0(t))\). Each opening household must prefer or be indifferent to its feasible city contract under the final neighborhood and suburban conditions. This is a conditional resident sample. At less than full information, some residents can still prefer a city vacancy outside their search sample. The recorded monthly rent-equivalent surplus uses settled utility. The 24-month moving-cost surcharge enters choice forecasts. [Utility](../src/rental_abm/decisions/utility.py) · [Opening selection and settlement](../src/rental_abm/simulation.py)
+A nonpositive spending balance makes the option infeasible. The quality center c passes through 2.5, 4 and 5 at the opening mean, 95th and 99th percentile incomes, before the household taste offset. The default attribute origin is zero. [Income interpolation and weights](model.md#preferences-and-spending) With the default coefficient of 2, a populated neighborhood's desirability is \(5+2\ln(\bar Y_n/Y_0(t))\). Each opening household must prefer or be indifferent to its feasible city contract under the final neighborhood and suburban conditions. This is a conditional resident sample. At less than full information, some residents can still prefer a city vacancy outside their search sample. The recorded monthly rent-equivalent surplus uses settled utility. The 24-month moving-cost surcharge enters choice forecasts. [Utility](../src/rental_abm/decisions/utility.py) · [Opening selection and settlement](../src/rental_abm/simulation.py)
 
 ## Suburban rent
+
+The current standard uses the median actual rent across active market-priced leases. The calculation below documents the earlier `market_signings` option. [Current pricing rule](model.md#nonlinear-suburbscity-rent-ratio)
 
 For occupancy \(o\), count occupied apartments immediately before the shared search and divide by every physical apartment, including withdrawn and renovating units. Each eligible signing at rent \(R_j\) and quality \(q_j\) contributes \(R_j(5/q_j)^{0.5}\). The reference quality, exponent and observation window are configurable. The common market-matched opening seeds the index. Later windows include freely priced new leases and unregulated renewals, and exclude capped renewals, perpetual-capped signings, posted asks and the current month's search. Carry the previous index forward when the completed window has no eligible transactions. The carry-forward can still bind in a genuinely fully capped market.
 
@@ -52,7 +55,7 @@ The endpoint limits give ratios of 5 at zero occupancy and 0.5 at full occupancy
 
 ## Vacancy and withdrawal
 
-For unregulated vacancies, let \(K_t\) be current potential monthly upkeep, including the assessed rent-based charge. First quote at least \(1.2K_t\). On subsequent vacant listing months post \(\max(1.2K_t,0.98R_{t-1}^{ask})\). A unit first posted at the floor in month 1 remains searchable in months 1–6 and can withdraw before search in month 7. An above-floor listing restarts the clock. Letting or renovation clears the spell. The unit pays no upkeep while withdrawn. The owner's local estimate must exceed both the current floor and the lowest estimate recorded since withdrawal before re-entry. This latter check prevents an immediate relisting at the same unsuccessful estimate. Incumbent unregulated renewal offers have a cost floor of \(K_t\). The 1.2 multiplier applies to vacant listings. Stabilized units retain their withdrawal exemption and legal rent ceiling. Unit histories leave unavailable asking rents blank, so a missing offer cannot look like a genuine zero-dollar listing. [Pricing and re-entry](../src/rental_abm/simulation.py) · [Transaction checks](../src/rental_abm/transactions.py)
+For unregulated vacancies, let \(K_t\) be current potential monthly upkeep, including the assessed rent-based charge. First quote at least \(1.2K_t\). On subsequent vacant listing months post \(\max(1.2K_t,0.98R_{t-1}^{ask})\). A unit first posted at the floor in month 1 remains searchable in months 1–6 and can withdraw before search in month 7. An above-floor listing restarts the clock. Letting or renovation clears the spell. The unit pays no upkeep while withdrawn. The owner's local estimate must exceed both the current floor and the lowest estimate recorded since withdrawal before re-entry. This latter check prevents an immediate relisting at the same unsuccessful estimate. Incumbent unregulated renewal offers have a cost floor of \(K_t\). The 1.2 multiplier applies to vacant listings. This earlier version exempted stabilized units from withdrawal. The current operating-loss rule is specified in [Landlord valuation](landlord-profit.md). Unit histories leave unavailable asking rents blank, so a missing offer cannot look like a genuine zero-dollar listing. [Pricing and re-entry](../src/rental_abm/simulation.py) · [Transaction checks](../src/rental_abm/transactions.py)
 
 ## Renovation investment
 

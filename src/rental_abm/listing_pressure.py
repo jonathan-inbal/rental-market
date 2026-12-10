@@ -30,8 +30,9 @@ class LocalInventory:
 
     def signals(self, unit, base):
         count, total_age, total_price, priced = self.areas[unit.neighborhood_id]
-        age, prior_price = self.listings[unit.id]
-        others = count-1
+        # A prospective admission or released home may not have a current public listing.
+        age, prior_price = self.listings.get(unit.id, (0, 0.))
+        others = count - int(unit.id in self.listings)
         priced -= int(prior_price > 0)
         return (age, (total_age-age)/others if others else 0., others,
                 (total_price-prior_price)/priced if priced else base)

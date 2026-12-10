@@ -7,7 +7,7 @@ from matplotlib.ticker import FuncFormatter, MaxNLocator
 import numpy as np
 import pandas as pd
 
-from .config import DEFAULT_REPORT_BURN_IN, SCENARIOS
+from .config import DEFAULT_REPORT_BURN_IN, ALL_SCENARIOS
 from .plotting import COLORS, NAMES, save_figure
 
 
@@ -19,6 +19,12 @@ SUMMARY_PLOTS = {
     "income_change": ("resident_base_income_change", "Change in mean resident income",
                       "Final − first reporting month base income ($)", "money"),
 }
+
+
+def reported_policies(summary, expected=()):
+    present = set(summary.scenario).union(expected)
+    return [name for name in ALL_SCENARIOS if name in present]
+
 
 def window_surplus(run_folder, first, last):
     """Sum the standard monthly welfare ledger over an inclusive settlement window."""
@@ -85,7 +91,8 @@ def save_sweep_reports(summary, experiment, manifest):
     rates, information = manifest["immigration_rates"], manifest["information_scores"]
     utility_reference = manifest.get("surplus_utility_reference", "zero")
     plot_sweep(summary, experiment/"plots", rates, information)
-    save_surplus_matrices(summary, experiment, rates, information, utility_reference=utility_reference)
+    save_surplus_matrices(summary, experiment, rates, information, utility_reference=utility_reference,
+                          expected=manifest["stabilized_shares"])
     save_cumulative_surplus_tables(summary, experiment, manifest, utility_reference)
     if manifest.get("surplus_window"):
         first, last = manifest["surplus_window"]
@@ -113,7 +120,7 @@ def save_cumulative_surplus_tables(summary, experiment, manifest, utility_refere
         profit = "landlord_profit"
         basis = "landlord profit before buyouts"
     amounts = ["consumer_surplus", "producer_surplus", "total_social_surplus"]
-    ordering = {name: index for index, name in enumerate(SCENARIOS)}
+    ordering = {name: index for index, name in enumerate(ALL_SCENARIOS)}
     data = summary[["immigration_rate", "information_score", "scenario", "months",
                     "consumer_surplus", profit, "social_surplus"]].rename(columns={
                         profit: "producer_surplus", "social_surplus": "total_social_surplus"})
@@ -128,8 +135,10 @@ def save_cumulative_surplus_tables(summary, experiment, manifest, utility_refere
 
     data.to_csv(experiment/f"{filename}.csv", index=False)
     shares = manifest["stabilized_shares"]
-    names = {"free_market": NAMES["free_market"], "stabilized": f"{100*shares['stabilized']:g}% stabilized, no buyouts",
-             "buyout_reset": f"{100*shares['buyout_reset']:g}% stabilized, with buyouts"}
+    names = dict(NAMES)
+    for policy, label in (("stabilized", "no buyouts"), ("buyout_reset", "with buyouts")):
+        if policy in shares:
+            names[policy] = f"{100*shares[policy]:g}% stabilized, {label}"
     period_label = f"Months {first}–{last}" if first <= last else "No post-settling months"
     many_scores = len(manifest["information_scores"]) > 1
     for rate, group in data.groupby("immigration_rate"):
@@ -178,8 +187,11 @@ def save_cumulative_surplus_tables(summary, experiment, manifest, utility_refere
 
 def plot_sweep(summary, folder, rates, information):
     """Compare policies over immigration rates, with one panel per information score."""
-    styles = {"free_market": "-", "stabilized": "--", "buyout_reset": "-."}
-    markers = {"free_market": "o", "stabilized": "s", "buyout_reset": "^"}
+    styles = {"free_market": "-", "stabilized": "--", "buyout_reset": "-.", "stabilized_full": ":", "vacancy_reset": "--",
+              "buyout_reset_half": "-."}
+    markers = {"free_market": "o", "stabilized": "s", "buyout_reset": "^", "stabilized_full": "D", "vacancy_reset": "v",
+               "buyout_reset_half": "P"}
+    policies = reported_policies(summary)
     columns = min(2, len(information))
     rows = (len(information) + columns - 1) // columns
     for filename, (outcome, title, ylabel, axis_type) in SUMMARY_PLOTS.items():
@@ -192,7 +204,7 @@ def plot_sweep(summary, folder, rates, information):
         handles = {}
         for ax, score in zip(axes.flat, information):
             ax.set_title(f"{100*score:g}% information", loc="left", fontweight="bold", fontsize=11)
-            for scenario in SCENARIOS:
+            for scenario in policies:
                 selected = summary.loc[(summary.information_score == score) & (summary.scenario == scenario)]
                 points = selected.set_index("immigration_rate")[outcome].reindex(rates)
                 if points.notna().any():
@@ -210,7 +222,7 @@ def plot_sweep(summary, folder, rates, information):
         for ax in list(axes.flat)[len(information):]:
             ax.set_visible(False)
         if handles:
-            axes[0, 0].legend(handles=[handles[key] for key in SCENARIOS if key in handles],
+            axes[0, 0].legend(handles=[handles[key] for key in policies if key in handles],
                               fontsize=8, loc="best", frameon=False)
         save_figure(fig, folder / filename)
 
@@ -226,7 +238,7 @@ def surplus_matrix(summary, scenario, metric, rates, information):
     return matrix
 
 
-def save_surplus_matrices(summary, experiment, rates, information, *, utility_reference="zero"):
+def save_surplus_matrices(summary, experiment, rates, information, *, utility_reference="zero", expected=()):
     folder = experiment / "surplus"
     folder.mkdir(parents=True, exist_ok=True)
     reservation = ("at the household's current suburban utility" if utility_reference == "suburbs"
@@ -238,7 +250,7 @@ def save_surplus_matrices(summary, experiment, rates, information, *, utility_re
     if "buyout_lump_sums_received" in summary:
         lines.insert(3, "Each cell also credits completed buyouts to recipients at their full lump sum in the execution month.")
     social = {}
-    for scenario in SCENARIOS:
+    for scenario in reported_policies(summary, expected):
         matrix = surplus_matrix(summary, scenario, "consumer_surplus", rates, information)
         matrix.to_csv(folder / f"consumer_surplus_{scenario}.csv")
         lines.extend([f"## {NAMES[scenario]}", "",

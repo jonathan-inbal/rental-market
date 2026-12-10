@@ -1,5 +1,6 @@
 """Discount observed tenancy outcomes from the date a lease actually signs."""
 from dataclasses import dataclass
+from bisect import bisect_left
 from functools import lru_cache
 from itertools import product
 import math
@@ -53,9 +54,14 @@ class TenancyHistory:
         return np.asarray(self.profiles[key],dtype=float)
 
 
+@lru_cache(maxsize=128)
+def band_starts(term, ages):
+    return tuple(0 if age == 0 else max(1, round(age * term / 12)) for age in ages)
+
+
 def band_weights(n, remaining, delay, term, ages, v):
     # The first month is always distinct. Annual breaks follow the configured lease term.
-    start = np.array([0 if age == 0 else max(1, round(age * term / 12)) for age in ages])
+    start = np.array(band_starts(term, ages))
     end = np.r_[start[1:], max(n, start[-1])]
     length = np.maximum(0, np.minimum(remaining, end) - start)
     annuity = length if v == 1 else v * np.expm1(length * math.log(v)) / (v - 1)
@@ -113,11 +119,12 @@ class SignedTenancy:
 
         return value_and_slope
 
-    def cash_by_horizon(self, mass, prices, horizons, v, costs, offset):
+    def cash_by_horizon(self, mass, prices, horizons, v, costs, offset, *, unlet=None):
         """Value all quotes together, each to its own fractional post-construction horizon."""
         limit = math.ceil(horizons.max())
         delay = np.arange(len(mass))[:, None]
-        unlet = 1. - np.cumsum(mass, axis=0)
+        if unlet is None:
+            unlet = 1. - np.cumsum(mass, axis=0)
 
         def exposure(ends, discount, with_income=False):
             remaining = np.maximum(0., ends-delay)
@@ -137,7 +144,8 @@ class SignedTenancy:
                 return active
             income = prices*accrued(totals @ (self.same*self.same_growth))
             if self.permanent:
-                for band in range(len(self.ages)):
+                # Later tenure bands have zero exposure at every candidate's horizon.
+                for band in range(bisect_left(band_starts(self.term, self.ages), limit)):
                     successor = np.minimum(self.other_rent[band],prices*self.legal_growth[band])
                     income += self.other[band]*successor*accrued(totals[:,band])
             else:
@@ -150,7 +158,7 @@ class SignedTenancy:
             indexed = exposure(horizons,v*costs.monthly_growth)*costs.monthly_growth**(offset-1)
         expenses = costs.fixed*indexed + costs.reassessed*active
         if costs.surcharge != costs.reassessed and costs.review_in > offset:
-            before = exposure(np.minimum(horizons,costs.review_in-offset),v)
+            before = active if costs.review_in-offset >= limit else exposure(np.minimum(horizons,costs.review_in-offset),v)
             expenses += (costs.surcharge-costs.reassessed)*before
         return receipts,expenses,active,indexed
 
@@ -168,6 +176,8 @@ class SignedTenancy:
         active = exposure(n, v)
         growth = costs.monthly_growth
         indexed = active if growth == 1 else exposure(n, v * growth) * growth ** (offset - 1)
-        before_review = exposure(min(n, max(0, costs.review_in - offset)), v)
-        expenses = costs.fixed * indexed + costs.reassessed * active + (costs.surcharge - costs.reassessed) * before_review
+        expenses = costs.fixed * indexed + costs.reassessed * active
+        if costs.surcharge != costs.reassessed and costs.review_in > offset:
+            before_review = active if costs.review_in-offset >= n else exposure(costs.review_in-offset, v)
+            expenses += (costs.surcharge - costs.reassessed) * before_review
         return receipts, expenses, active, indexed

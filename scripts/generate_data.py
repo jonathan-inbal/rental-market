@@ -6,9 +6,12 @@ import json
 import math
 import shutil
 import tempfile
+from types import SimpleNamespace
 import sys
 import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from rental_abm.config import EconomyConfig
+from rental_abm.maintenance import quality_factor, validate_bands
 from rental_abm.demographics import census_spec, draw_tenants
 
 FIELDS = {
@@ -25,6 +28,17 @@ def write_csv(path, records, fields):
         writer = csv.DictWriter(f, fieldnames=fields)
         writer.writeheader()
         writer.writerows(records)
+
+
+BAND_PARAMETERS = ("maintenance_middle_factor", "maintenance_low_threshold", "maintenance_high_threshold",
+                   "maintenance_low_entry", "maintenance_low_curvature", "maintenance_high_curvature")
+
+
+def apply_maintenance_settings(args, economy):
+    """A sweep's generated input uses the same cost settings as its simulation."""
+    args.maintenance_model = "linear" if economy.maintenance_cost_model == "input_linear" else economy.maintenance_cost_model
+    for key in (*BAND_PARAMETERS, "maintenance_quality_sensitivity"):
+        setattr(args, key, getattr(economy, key))
 
 
 def generate(args):
@@ -56,6 +70,7 @@ def generate(args):
             and 0 < args.min_income <= args.max_income and args.operating_cost >= 0 and args.landlord_cash >= 0
             and 0 < args.min_quality <= args.max_quality):
         raise ValueError("Invalid rent/income/quality bounds or operating cost")
+    validate_bands(args)
     if args.maintenance_quality_sensitivity < 0:
         raise ValueError("Maintenance quality sensitivity must be nonnegative")
     if args.initial_rent_maintenance_multiplier < 1:
@@ -76,6 +91,8 @@ def generate(args):
                                   grid_x=x, grid_y=y, base_desirability=base))
     landlords, apartments, tenants = [], [], []
     initial_count = count if count is not None else int(round(args.apartments * occupancy))
+    cost_settings = SimpleNamespace(**vars(args), maintenance_cost_model=(
+        "input_linear" if args.maintenance_model == "linear" else args.maintenance_model))
     for i in range(args.apartments):
         nid = i % args.neighborhoods
         quality = float(rng.uniform(args.min_quality, args.max_quality))
@@ -84,7 +101,7 @@ def generate(args):
         # Retain this draw even in maintenance-multiple mode so changing the
         # rent rule preserves the same apartments, groups and raw preferences.
         reference_initial_rent = market * (float(rng.uniform(.45,.8)) if stabilized else .95)
-        maintenance = args.operating_cost * (quality if args.maintenance_model == "linear" else .75 + args.maintenance_quality_sensitivity*.5*quality)
+        maintenance = args.operating_cost * quality_factor(quality, cost_settings)
         landlords.append(dict(id=f"L{i+1:05d}", cash=args.landlord_cash))
         apartments.append(dict(id=f"A{i+1:05d}", owner_id=f"L{i+1:05d}", neighborhood_id=f"N{nid+1}",
                                quality=quality, operating_cost=maintenance,
@@ -162,9 +179,11 @@ def make_parser():
     p.add_argument("--operating-cost", type=float, default=200.,
                    help="Base monthly maintenance, before quality scaling and inflation (default: 200)")
     p.add_argument("--initial-rent-mode", choices=("maintenance_multiple", "reference"), default="maintenance_multiple")
-    p.add_argument("--initial-rent-maintenance-multiplier", type=float, default=5.,
-                   help="Initial asking rent / quality-scaled base maintenance (default: 5)")
-    p.add_argument("--maintenance-model", choices=("affine", "linear"), default="affine")
+    p.add_argument("--initial-rent-maintenance-multiplier", type=float, default=2.,
+                   help="Initial asking rent / quality-scaled base maintenance (default: 2)")
+    for key in BAND_PARAMETERS:
+        p.add_argument("--" + key.replace("_", "-"), type=float, default=getattr(EconomyConfig, key))
+    p.add_argument("--maintenance-model", choices=("banded", "affine", "linear"), default=EconomyConfig.maintenance_cost_model)
     p.add_argument("--maintenance-quality-sensitivity", type=float, default=1.)
     return p
 

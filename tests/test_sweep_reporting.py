@@ -12,6 +12,24 @@ from rental_abm.welfare import PRODUCER_SURPLUS_BASIS
 
 
 class SweepReportingTests(unittest.TestCase):
+    def test_full_stabilization_and_reset_control_are_in_tables_matrices_and_figures(self):
+        original = self.summary[self.summary.scenario.eq("stabilized")]
+        summary = pd.concat([original.assign(scenario=name) for name in ("stabilized_full", "vacancy_reset")])
+        manifest = dict(immigration_rates=self.rates, information_scores=self.scores, months=600,
+                        surplus_utility_reference="suburbs", stabilized_shares={"stabilized_full": 1., "vacancy_reset": 1.})
+        lines = []
+        def capture(fig, path):
+            if path.name == "final_rent":
+                lines.extend(line.get_label() for line in fig.axes[0].lines)
+            plt.close(fig)
+        with TemporaryDirectory() as scratch, patch("rental_abm.sweep_reporting.save_figure", side_effect=capture):
+            root = Path(scratch)
+            save_sweep_reports(summary, root, manifest)
+            self.assertEqual(set(pd.read_csv(root/"cumulative_surplus.csv").scenario), set(summary.scenario))
+            for scenario in summary.scenario.unique():
+                self.assertTrue((root/"surplus"/f"social_surplus_{scenario}.csv").exists())
+        self.assertEqual(set(lines), {"100% stabilized, no buyouts", "Vacancy resets without buyouts"})
+
     def test_welfare_surface_uses_information_x_immigration_y_and_window_total_z(self):
         rates, scores = [.05, .11], [.2, .8]
         meta = dict(report_burn_in_months=0, immigration_rates=rates, information_scores=scores, surplus_window=[2, 3],

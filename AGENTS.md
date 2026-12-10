@@ -13,6 +13,15 @@
 - Policy comparisons should use an identical initialized city by default. Save
   resolved settings, initialization diagnostics, data and visualizations with
   every run. Preserve historical run folders rather than rewriting old results.
+- The default test is `python scripts/run_experiments.py`. It uses 7% annual
+  potential immigration, 360 months, seed 73129, adaptive landlord vacancy
+  beliefs, and five policies. They are free market, 50% and 100% perpetual
+  stabilization without buyouts, and buyouts with vacancy resets at both 100%
+  and 50% coverage. The default runs one independent process per policy, up to
+  the available CPU count.
+  The standard test folder includes the policy count, immigration rate, duration
+  and dashed local date and time.
+  Add `--standard-test` to select this preset when supplying other options.
 - Standard outcome reporting excludes the first 120 settlement months. Apply
   `run.report_burn_in_months` to tables, plots, welfare and calibration. Retain
   complete raw agent and monthly histories and separately labeled initialization diagnostics.
@@ -28,15 +37,26 @@
   When a run is requested, verify its resolved settings through the standard
   run command. Sweeps supply parameters to the shared model, and recurring
   reports belong in the shared reporting code.
+- Standard fixed monthly upkeep uses quality bands. With the $200 base it is
+  $1,000 at quality 1, $450 in the middle band, and $700 at quality 10.
+  The tenant quality term has diminishing returns and a persistent household
+  offset. Its neutral quality is 2.5, 4 and 5 at the opening residents’ mean,
+  95th and 99th percentile incomes. See [the model equations](docs/model.md#preferences-and-spending).
 - The standard city uses `LandlordAppraisal` and `RentForecast` for landlord
   cash flows. Rental and renewal decisions use 12 months plus the expected
   vacant months at each proposed price. Quotes are capped at 120% of current
   neighborhood contract rents within one quality point. Above-cap incumbents
   can renew at their current rent. Infeasible vacancies accumulate vacant
-  months without an offer. Renovations use 120
-  months from commitment, and reserve admission or re-entry 240 months.
-  An admitted reserve uses the ordinary listing floor. Unregulated withdrawal
-  uses 24 completed vacant rental months. The accompanying archive backtest
+  months without an offer. Opening proposals are twice fixed upkeep. Original
+  units draw a reservation profit of 10–40% of fixed upkeep. Reserve units start at
+  quality 1 and draw 50–200%. Vacant units in every policy withdraw below their
+  hurdle. Each withdrawal draws a uniform 6–18 month cooldown before either
+  relisting or renovation (`pricing.withdrawal_cooldown_months`). Dormant stock may enter
+  directly or through construction. Ordinary
+  projects cost $15,000/$40,000 for +1/+2, take one/three months respectively,
+  and have a 120-month valuation. Full renovations have absolute targets 4–10,
+  take eight months and have a 240-month valuation. Both include
+  construction upkeep and subsequent vacancy. The accompanying archive backtest
   and opening-price audit are described in [the landlord specification](docs/landlord-profit.md).
 - The standard forecast uses the signed contract price and observed subsequent
   occupancy. Its fitted inputs ship in `src/rental_abm/tenancy_forecast.json`.

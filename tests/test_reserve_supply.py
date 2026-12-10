@@ -82,6 +82,7 @@ class ReserveTests(unittest.TestCase):
         self.assertIn(unit.id, city.apartments)
         self.assertEqual(unit.reserve_first_entry_month, 3)
         self.assertFalse(renovation_options(city, unit, replace(sim.config.economy, renovation_enabled=True), sim.policy))
+        city.month = unit.earliest_reentry_month - 1
         city.posted_rents = {}
         city.post_listing(quoted, 999.)
         city.month += 1

@@ -4,8 +4,9 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import argparse
 from dataclasses import replace
-from rental_abm.config import load_config, load_saved_config, ALL_SCENARIOS, DEFAULT_CONFIG_PATH
+from rental_abm.config import load_config, load_saved_config, ALL_SCENARIOS, DEFAULT_CONFIG_PATH, FIXED_POLICY_SHARES
 from rental_abm.simulation import Simulation
+from rental_abm.vacancy_beliefs import RULES as VACANCY_BELIEF_RULES
 
 
 def main():
@@ -15,6 +16,7 @@ def main():
     source.add_argument("--replay", type=Path, help="Reproduce a saved run from its archived configuration and inputs")
     parser.add_argument("--scenario", choices=ALL_SCENARIOS)
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--vacancy-belief-rule", choices=VACANCY_BELIEF_RULES)
     parser.add_argument("--months", type=int)
     parser.add_argument("--opening-horizon-months", type=int, help="Base months for lease pricing. Standard cities add the offer's expected vacant months.")
     parser.add_argument("--reserve-horizon-months", type=int, help="Discounted months for reserve admission or re-entry")
@@ -38,8 +40,9 @@ def main():
     if args.renovation_horizon_months is not None:
         cfg = replace(cfg, economy=replace(cfg.economy, renovation_horizon_months=args.renovation_horizon_months))
     if args.initial_stabilized_share is not None:
-        if (args.scenario or cfg.run.scenario) == "stabilized_full" and args.initial_stabilized_share != 1.:
-            parser.error("stabilized_full requires 100 percent coverage")
+        scenario = args.scenario or cfg.run.scenario
+        if scenario in FIXED_POLICY_SHARES and args.initial_stabilized_share != FIXED_POLICY_SHARES[scenario]:
+            parser.error(f"{scenario} requires {FIXED_POLICY_SHARES[scenario]:.0%} coverage")
         if args.replay or cfg.run.initial_state_path:
             parser.error("--initial-stabilized-share cannot change a saved initial state")
         cfg = replace(cfg, run=replace(cfg.run, initial_stabilized_share=args.initial_stabilized_share))
@@ -52,6 +55,8 @@ def main():
     for name in ("inflation_rate", "immigration_rate"):
         if getattr(args, name) is not None:
             cfg = replace(cfg, economy=replace(cfg.economy, **{name: getattr(args, name)}))
+    if args.vacancy_belief_rule:
+        cfg = replace(cfg, pricing=replace(cfg.pricing, vacancy_belief_rule=args.vacancy_belief_rule))
     cfg.validate()
     overrides = {k: getattr(args, k) for k in ("scenario", "seed", "months") if getattr(args, k) is not None}
     if args.save_dir:

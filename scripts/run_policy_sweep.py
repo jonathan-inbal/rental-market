@@ -14,7 +14,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
 import pandas as pd
-from generate_data import generate, make_parser
+from generate_data import apply_maintenance_settings, generate, make_parser
 from rental_abm import __version__
 from rental_abm.config import DEFAULT_CONFIG_PATH, SCENARIOS, SWEEP_STABILIZED_SHARES as STABILIZED_SHARES, load_config
 from rental_abm.initialization import apply_stabilization_to_opening_city
@@ -43,6 +43,9 @@ def base_settings(config, args, configured_units, experiment):
         generator = make_parser().parse_args(["--output-dir", str(experiment / "inputs"),
                                              "--apartments", str(args.units), "--tenants", str(target),
                                              "--months", str(args.months or config.run.months)])
+        if config.run.initial_rent_maintenance_multiplier is not None:
+            generator.initial_rent_maintenance_multiplier = config.run.initial_rent_maintenance_multiplier
+        apply_maintenance_settings(generator, config.economy)
         data = str(generate(generator))
     return replace(config, run=replace(config.run, data_dir=data, units_per_landlord=args.units_per_landlord,
                                       months=args.months or config.run.months,

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
-from generate_data import generate, make_parser
+from generate_data import apply_maintenance_settings, generate, make_parser
 from rental_abm.calibration import NYCHVS
 from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
 from rental_abm.forecast_diagnostics import forecast_diagnostics
@@ -35,6 +35,9 @@ def city_input(cfg, root, stock_seed):
         if field in recipe and field not in ("output_dir", "seed", "months"):
             setattr(args, field, recipe[field])
     args.seed, args.months = stock_seed, cfg.run.months
+    if cfg.run.initial_rent_maintenance_multiplier is not None:
+        args.initial_rent_maintenance_multiplier = cfg.run.initial_rent_maintenance_multiplier
+    apply_maintenance_settings(args, cfg.economy)
     return str(generate(args))
 
 
