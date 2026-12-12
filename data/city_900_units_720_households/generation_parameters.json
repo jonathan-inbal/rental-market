@@ -1,0 +1,141 @@
+{
+  "output_dir": "data/city_900_units_720_households",
+  "apartments": 900,
+  "neighborhoods": 9,
+  "central_desirability": 5.0,
+  "peripheral_desirability": 5.0,
+  "tenants": null,
+  "occupancy": 0.8,
+  "stabilized_share": 0.7,
+  "months": 360,
+  "entries_per_month": 0,
+  "seed": 456,
+  "min_reference_rent": 500.0,
+  "max_reference_rent": 1100.0,
+  "min_income": 4000.0,
+  "max_income": 7500.0,
+  "demographic_mode": "census",
+  "group_income_means": [
+    5000.0,
+    4000.0,
+    6000.0,
+    4500.0
+  ],
+  "landlord_cash": 0.0,
+  "min_quality": 3.0,
+  "max_quality": 7.0,
+  "operating_cost": 200.0,
+  "initial_rent_mode": "maintenance_multiple",
+  "initial_rent_maintenance_multiplier": 2.0,
+  "maintenance_middle_factor": 2.25,
+  "maintenance_low_threshold": 3.0,
+  "maintenance_high_threshold": 7.0,
+  "maintenance_low_entry": 0.1,
+  "maintenance_low_curvature": 0.28055555555555556,
+  "maintenance_high_curvature": 0.06172839506172839,
+  "maintenance_model": "banded",
+  "maintenance_quality_sensitivity": 1.0,
+  "initial_tenants": 720,
+  "initialization": "All apartments vacant; initial tenants search in month 0",
+  "demographic_spec": {
+    "pop_dist": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ],
+    "age_model": "census",
+    "age_band_probabilities": [
+      0.11747465902355768,
+      0.17399867168214606,
+      0.17057277485971256,
+      0.15274784837543406,
+      0.07626061908529573,
+      0.07978850548240128,
+      0.1327634727183113,
+      0.07228982772485437,
+      0.02410362104828697
+    ],
+    "age_means": [
+      43.0,
+      36.0,
+      50.0,
+      40.0
+    ],
+    "income_means": [
+      5000.0,
+      4000.0,
+      6000.0,
+      4500.0
+    ],
+    "age_concentration": [
+      10.0,
+      12.0,
+      8.0,
+      10.0
+    ],
+    "income_log_sigma": [
+      0.55,
+      0.65,
+      0.5,
+      0.6
+    ],
+    "age_income_rho": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "age_min": 18.0,
+    "age_max": 101.0,
+    "income_floor": 900.0,
+    "age_income_multipliers": [
+      [
+        46651.0,
+        92084.0,
+        92084.0,
+        100055.0,
+        100055.0,
+        100055.0,
+        59648.0,
+        59648.0,
+        59648.0
+      ],
+      [
+        46651.0,
+        92084.0,
+        92084.0,
+        100055.0,
+        100055.0,
+        100055.0,
+        59648.0,
+        59648.0,
+        59648.0
+      ],
+      [
+        46651.0,
+        92084.0,
+        92084.0,
+        100055.0,
+        100055.0,
+        100055.0,
+        59648.0,
+        59648.0,
+        59648.0
+      ],
+      [
+        46651.0,
+        92084.0,
+        92084.0,
+        100055.0,
+        100055.0,
+        100055.0,
+        59648.0,
+        59648.0,
+        59648.0
+      ]
+    ]
+  },
+  "age_source": "https://www2.census.gov/programs-surveys/popest/datasets/2020-2024/national/asrh/nc-est2024-agesex-res.csv",
+  "income_shape_source": "https://www2.census.gov/library/publications/2025/demo/acsbr-025.pdf"
+}

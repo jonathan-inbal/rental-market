@@ -1,4 +1,6 @@
 import csv
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import hashlib
 import subprocess
@@ -9,10 +11,12 @@ import unittest
 from unittest.mock import patch
 from datetime import datetime, timezone
 from common import ROOT, config, Simulation
+from rental_abm.config import DEFAULT_CONFIG_PATH
 
 
 class StandardOutputTests(unittest.TestCase):
     def test_buffered_histories_are_visible_at_monthly_checkpoint(self):
+        import numpy as np
         from rental_abm.initialization import load_city
         from rental_abm.storage import RunStore
 
@@ -26,6 +30,10 @@ class StandardOutputTests(unittest.TestCase):
                 store.checkpoint(1, {"occupied_count": 1, "new_lease_count": 0, "buyouts_completed": 0})
                 self.assertEqual(json.loads((store.path / "events.jsonl").read_text()),
                                  {"event_id": 1, "event": "sample_observed", "month": 1})
+                store.emit({"event": "choices", "scores": (np.int64(3), float("-inf"), np.float32(1.5))})
+                store.events.flush()
+                self.assertEqual(json.loads((store.path / "events.jsonl").read_text().splitlines()[-1]),
+                                 {"event_id": 2, "event": "choices", "scores": [3, None, 1.5]})
                 with (store.path / "sample.csv").open() as handle:
                     self.assertEqual(list(csv.DictReader(handle)), [{"month": "1", "amount": "20"}])
             finally:
@@ -35,24 +43,50 @@ class StandardOutputTests(unittest.TestCase):
         from scripts.run_experiments import parse_experiment_args
         expected = {"free_market": 0., "stabilized": .5, "buyout_reset": 1., "buyout_reset_half": .5, "stabilized_full": 1.}
 
-        for argv in ([], ["--workers", "1", "--save-dir", "elsewhere"]):
+        for argv in ([], ["--workers", "1", "--save-dir", "elsewhere"],
+                     ["--tenant-information", ".6", "--landlord-information", ".4"],
+                     ["--replications", "2"]):
             _, args, standard = parse_experiment_args(argv)
             self.assertTrue(standard)
             self.assertEqual(args.policy_shares, expected)
             self.assertEqual(args.scenarios, list(expected))
             self.assertEqual((args.immigration_rate, args.months, args.seed, args.vacancy_belief_rule),
                              (.07, 360, 73129, "adaptive_heuristic"))
-        _, args, standard = parse_experiment_args(["--standard-test", "--months", "480"])
-        self.assertTrue(standard)
-        self.assertEqual(args.policy_shares, expected)
-        self.assertEqual(args.months, 480)
+        for argv in (["--months", "480", "--seed", "42"], ["--standard-test", "--months", "480", "--seed", "42"]):
+            _, args, standard = parse_experiment_args(argv)
+            self.assertTrue(standard)
+            self.assertEqual(args.policy_shares, expected)
+            self.assertEqual((args.months, args.seed, args.immigration_rate), (480, 42, .07))
         _, args, standard = parse_experiment_args(["--config", "custom.toml"])
-        self.assertFalse(standard or args.sweep_coverage)
-        self.assertIsNone(args.immigration_rate)
+        self.assertTrue(standard)
+        self.assertEqual(args.scenarios, list(expected))
+        self.assertEqual((args.config, args.months, args.seed, args.immigration_rate, args.vacancy_belief_rule),
+                         (Path("custom.toml"), None, None, None, None))
+        _, args, standard = parse_experiment_args(["--scenarios", "stabilized", "buyout_reset"])
+        self.assertFalse(standard)
+        self.assertEqual(args.scenarios, ["stabilized", "buyout_reset"])
         for option, last in [("--four-policies", "stabilized_full"), ("--sweep-coverage", "buyout_reset")]:
-            _, args, _ = parse_experiment_args([option])
+            _, args, standard = parse_experiment_args([option])
+            self.assertFalse(standard)
             self.assertEqual(args.scenarios[-1], last)
             self.assertNotIn("buyout_reset_half", args.policy_shares)
+
+    def test_preview_uses_resolved_settings_without_starting_or_writing_a_run(self):
+        from scripts import run_experiments as runner
+
+        with TemporaryDirectory() as temp:
+            argv = ["runner", "--config", str(ROOT / "configs/demo.toml"), "--immigration-rate", ".11",
+                    "--workers", "2", "--save-dir", temp, "--dry-run"]
+            output = StringIO()
+            with patch.object(sys, "argv", argv), redirect_stdout(output), patch.object(runner, "Simulation") as sim, \
+                    patch.object(runner, "run_policy_batch") as dispatch:
+                runner.main()
+            self.assertIn("5 policies | 11% annual immigration | 36 months | seed 123 | 2 workers", output.getvalue())
+            self.assertIn("buyout_reset (initially stabilized: 100%)", output.getvalue())
+            self.assertIn("buyout_reset_half (initially stabilized: 50%)", output.getvalue())
+            sim.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertEqual(list(Path(temp).iterdir()), [])
 
     def test_standard_folder_uses_effective_settings_and_local_time(self):
         from scripts import run_experiments as runner
@@ -60,27 +94,28 @@ class StandardOutputTests(unittest.TestCase):
         with TemporaryDirectory() as temp:
             # Replace initialization and every worker with inert stand-ins.
             with patch.object(runner, "Simulation"), patch.object(runner, "run_policy_batch",
-                    side_effect=lambda configs, city, shares, source, root, workers:
+                    side_effect=lambda configs, city, shares, source, root, workers, *, profile_workers=False:
                         [(root / cfg.run.scenario, 0.) for cfg in reversed(configs)]), \
                     patch.object(runner, "comparison_row", side_effect=lambda path, t:
                         {"scenario": path.name, "run_directory": path.name}), \
                     patch.object(runner, "save_matched_accounts"), patch("rental_abm.plotting.plot_comparison"), \
                     patch.object(runner, "datetime") as clock, \
                     patch.object(runner, "available_cpus", return_value=10), \
-                    patch.object(sys, "argv", ["runner", "--standard-test", "--save-dir", temp,
-                                               "--months", "480", "--immigration-rate", ".075"]):
+                    patch.object(sys, "argv", ["runner", "--save-dir", temp, "--immigration-rate", "0.11"]):
                 clock.now.return_value = datetime(2026, 12, 9, 18, 45, 30)
                 runner.main()
                 runner.main()
                 clock.now.assert_called_with()
-            base = Path(temp) / "standard_test_5policies_7.5pct_immigration_480months_2026-12-09--18-45-30"
+            base = Path(temp) / "standard_test_5policies_11pct_immigration_360months_2026-12-09--18-45-30"
             second = base.with_name(base.name + "_001")
             for folder in (base, second):
                 manifest = json.loads((folder / "experiment.json").read_text())
                 self.assertEqual(manifest["runs"], ["free_market", "stabilized", "buyout_reset", "buyout_reset_half", "stabilized_full"])
                 self.assertEqual(manifest["workers"], 5)
-                self.assertEqual(manifest["stabilized_shares"]["stabilized_full"], 1.)
-                self.assertEqual(manifest["stabilized_shares"]["buyout_reset_half"], .5)
+                self.assertEqual((manifest["immigration_rate"], manifest["base_seed"], manifest["months"]),
+                                 (.11, 73129, 360))
+                self.assertEqual(manifest["stabilized_shares"], {"free_market": 0., "stabilized": .5,
+                                 "buyout_reset": 1., "buyout_reset_half": .5, "stabilized_full": 1.})
             pointer = json.loads((Path(temp) / "latest_comparison.json").read_text())
             self.assertEqual(Path(pointer["experiment_directory"]), second.resolve())
 
@@ -128,24 +163,25 @@ class StandardOutputTests(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT/'scripts/run_experiments.py'), '--config', str(cfg),
                             '--save-dir', str(root/'experiments'), '--inflation-rate', '.02', '--immigration-rate', '0'],
                            cwd=ROOT, capture_output=True, text=True, check=True)
-            experiment = next((root/'experiments').glob('comparison_*'))
+            experiment = Path(json.loads((root/'experiments'/'latest_comparison.json').read_text())['experiment_directory'])
             manifest = json.loads((experiment/'experiment.json').read_text())
             self.assertEqual(manifest['status'], 'completed')
-            self.assertEqual(len(manifest['runs']), 3)
+            self.assertEqual(len(manifest['runs']), 5)
             for name in manifest['runs']:
                 self.check_run(experiment/name)
                 settings=json.loads((experiment/name/'config_resolved.json').read_text())['economy']
                 self.assertEqual(settings['inflation_rate'],.02)
                 self.assertEqual(settings['immigration_rate'],0)
             for name in ('rents_comparison.png', 'rents_comparison.pdf', 'rent_comparison.csv',
-                         'quality_comparison.png', 'quality_comparison.pdf', 'quality_comparison.csv'):
+                         'quality_comparison.png', 'quality_comparison.pdf', 'quality_comparison.csv',
+                         'surplus_comparison.png', 'surplus_comparison.pdf', 'surplus_comparison.csv'):
                 self.assertGreater((experiment/'plots'/name).stat().st_size, 0)
 
     def test_standard_sweep_uses_model_settings_and_regenerates_cumulative_reports(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             script = ROOT/"scripts/run_policy_sweep.py"
-            config_path = ROOT/"configs/city_900_units_540_households_360_months.toml"
+            config_path = DEFAULT_CONFIG_PATH
             subprocess.run(
                 [sys.executable, str(script), "--config", str(config_path), "--units", "37", "--months", "2",
                  "--immigration-rates", ".09", "--information-scores", ".5", "--save-dir", str(root)],
@@ -154,12 +190,14 @@ class StandardOutputTests(unittest.TestCase):
             manifest_path = experiment/"experiment.json"
             manifest = json.loads(manifest_path.read_text())
             self.assertEqual(manifest["status"], "completed")
-            self.assertEqual(len(manifest["runs"]), 3)
+            self.assertEqual(len(manifest["runs"]), 5)
+            self.assertEqual(manifest["stabilized_shares"], dict(free_market=0., stabilized=.5, buyout_reset=1.,
+                                                               buyout_reset_half=.5, stabilized_full=1.))
             expected = dict(monthly_nonhousing_expenses=300, income_reference_mode="initial",
                             suburbs_occupancy_base="all_units", renovation_valuation_mode="incremental", renovation_horizon_months=120,
                             suburbs_pricing_mode="median_ratio", suburbs_maintenance_floor_enabled=False,
                             surplus_utility_reference="suburbs", immigration_rate=.09, buyout_no_deal="ordinary_choice",
-                            suburbs_rent_index="market_signings", renovation_evidence="shared_profit",
+                            suburbs_rent_index="active_market_rents", renovation_evidence="shared_profit",
                             lifecycle_enabled=True, utility_quality_reference=1.)
             for name in manifest["runs"]:
                 run = experiment/name
@@ -167,8 +205,11 @@ class StandardOutputTests(unittest.TestCase):
                 self.assertEqual(resolved["components"]["utility"], "income_sensitive")
                 self.assertEqual({key: resolved["economy"][key] for key in expected}, expected)
                 self.assertEqual((run/"config_source.toml").read_bytes(), config_path.read_bytes())
-                self.assertEqual(resolved["pricing"]["withdrawal_rule"], "vacancy_duration")
-                self.assertEqual(json.loads((run/"initialization_diagnostics.json").read_text())["suburbs_preferred_count"], 0)
+                self.assertEqual(resolved["pricing"]["withdrawal_rule"], "vacancy_wait_review")
+                diag = json.loads((run/"initialization_diagnostics.json").read_text())
+                self.assertEqual(diag["suburbs_preferred_count"], 0)
+                self.assertEqual(diag["resident_count"], 30)  # 80% of 37, rounded.
+                self.assertEqual(resolved["run"]["initial_listing_limit"], 40)
                 for report in ("welfare_totals.json", "monthly_surplus.csv", "nyc_calibration.csv",
                                "mobility_by_age_tenure.csv", "renovation_forecast_errors.csv"):
                     self.assertTrue((run/report).is_file())
@@ -209,7 +250,7 @@ class StandardOutputTests(unittest.TestCase):
             self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
 
     def check_run(self, path):
-        self.assertRegex(path.name, r'^\d{8}T\d{6}_\d{6}Z_(free_market|stabilized|buyout_reset)_seed\d+(_\d+)?$')
+        self.assertRegex(path.name, r'^\d{8}T\d{6}_\d{6}Z_(free_market|stabilized(?:_full)?|buyout_reset(?:_half)?)_seed\d+(_\d+)?$')
         manifest = json.loads((path/'manifest.json').read_text())
         self.assertEqual(manifest['status'], 'completed')
         self.assertEqual(manifest['visualization_status'], 'completed')

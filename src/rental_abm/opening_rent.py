@@ -33,6 +33,11 @@ def opening_hold_months(wait):
     return max(1, months)
 
 
+def exceeds_wait_limit(wait, limit):
+    """Treat equality to numerical precision as a decision to keep listing."""
+    return wait > limit + 8 * math.ulp(limit)
+
+
 @dataclass(frozen=True)
 class OpeningQuote:
     rent: float

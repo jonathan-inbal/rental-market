@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 
 from .config import DEFAULT_REPORT_BURN_IN, ALL_SCENARIOS
-from .plotting import COLORS, NAMES, save_figure
+from .plotting import COLORS, NAMES, plot_comparison, plot_surplus_comparison, save_figure
+from .report_window import window_surplus
 
 
 SUMMARY_PLOTS = {
@@ -26,22 +27,12 @@ def reported_policies(summary, expected=()):
     return [name for name in ALL_SCENARIOS if name in present]
 
 
-def window_surplus(run_folder, first, last):
-    """Sum the standard monthly welfare ledger over an inclusive settlement window."""
-    from .joint_calibration import window_rows
-    fields = ["consumer_surplus", "producer_surplus", "social_surplus"]
-    path = run_folder / "monthly_surplus.csv"
-    ledger = pd.read_csv(path, usecols=["month", *fields], float_precision="round_trip")
-    try:
-        months = window_rows(ledger, first, last)
-    except ValueError as exc:
-        raise ValueError(f"Incomplete surplus ledger for months {first}–{last} in {path}") from exc
-    if not np.isfinite(months[fields]).all().all():
-        raise ValueError(f"Incomplete surplus ledger for months {first}–{last} in {path}")
-    if not np.allclose(months.social_surplus, months.consumer_surplus + months.producer_surplus,
-                       rtol=1e-12, atol=1e-7):
-        raise ValueError(f"Invalid monthly surplus components in {path}")
-    return months[fields].sum().to_dict()
+def sweep_policy_names(shares):
+    names = dict(NAMES)
+    for policy, terms in (("stabilized", "no buyouts"), ("buyout_reset", "buyouts + resets")):
+        if policy in shares:
+            names[policy] = f"{100 * shares[policy]:g}% stabilized, {terms}"
+    return names
 
 
 def save_welfare_surface(summary, folder, manifest):
@@ -87,12 +78,21 @@ def save_welfare_surface(summary, folder, manifest):
     return save_figure(fig, folder / "welfare_surface", source=folder)
 
 
-def save_sweep_reports(summary, experiment, manifest):
+def save_sweep_reports(summary, experiment, manifest, *, batch_plots=True):
     rates, information = manifest["immigration_rates"], manifest["information_scores"]
     utility_reference = manifest.get("surplus_utility_reference", "zero")
-    plot_sweep(summary, experiment/"plots", rates, information)
+    if batch_plots and "batch" in summary:
+        for batch, runs in summary.groupby("batch", sort=False):
+            paths = [experiment / path for path in runs.run_directory]
+            folder = experiment / batch / "plots"
+            if manifest.get("batch_comparison_plots") == "standard":
+                plot_comparison(paths, folder, surplus_window=manifest.get("surplus_window"))
+            else:
+                plot_surplus_comparison(paths, folder, window=manifest.get("surplus_window"))
+    names = sweep_policy_names(manifest["stabilized_shares"])
+    plot_sweep(summary, experiment/"plots", rates, information, names=names)
     save_surplus_matrices(summary, experiment, rates, information, utility_reference=utility_reference,
-                          expected=manifest["stabilized_shares"])
+                          expected=manifest["stabilized_shares"], names=names)
     save_cumulative_surplus_tables(summary, experiment, manifest, utility_reference)
     if manifest.get("surplus_window"):
         first, last = manifest["surplus_window"]
@@ -134,11 +134,7 @@ def save_cumulative_surplus_tables(summary, experiment, manifest, utility_refere
         filename += f"_months_{first}_{last}"
 
     data.to_csv(experiment/f"{filename}.csv", index=False)
-    shares = manifest["stabilized_shares"]
-    names = dict(NAMES)
-    for policy, label in (("stabilized", "no buyouts"), ("buyout_reset", "with buyouts")):
-        if policy in shares:
-            names[policy] = f"{100*shares[policy]:g}% stabilized, {label}"
+    names = sweep_policy_names(manifest["stabilized_shares"])
     period_label = f"Months {first}–{last}" if first <= last else "No post-settling months"
     many_scores = len(manifest["information_scores"]) > 1
     for rate, group in data.groupby("immigration_rate"):
@@ -185,7 +181,7 @@ def save_cumulative_surplus_tables(summary, experiment, manifest, utility_refere
         save_figure(fig, experiment/"plots"/f"{filename}_{100*rate:02g}pct")
 
 
-def plot_sweep(summary, folder, rates, information):
+def plot_sweep(summary, folder, rates, information, *, names=NAMES):
     """Compare policies over immigration rates, with one panel per information score."""
     styles = {"free_market": "-", "stabilized": "--", "buyout_reset": "-.", "stabilized_full": ":", "vacancy_reset": "--",
               "buyout_reset_half": "-."}
@@ -208,7 +204,7 @@ def plot_sweep(summary, folder, rates, information):
                 selected = summary.loc[(summary.information_score == score) & (summary.scenario == scenario)]
                 points = selected.set_index("immigration_rate")[outcome].reindex(rates)
                 if points.notna().any():
-                    line, = ax.plot(rates, points, label=NAMES[scenario], color=COLORS[scenario],
+                    line, = ax.plot(rates, points, label=names[scenario], color=COLORS[scenario],
                                     linestyle=styles[scenario], marker=markers[scenario], linewidth=1.8, markersize=5)
                     handles[scenario] = line
             ax.set_xticks(rates, [f"{100*rate:g}%" for rate in rates])
@@ -238,7 +234,7 @@ def surplus_matrix(summary, scenario, metric, rates, information):
     return matrix
 
 
-def save_surplus_matrices(summary, experiment, rates, information, *, utility_reference="zero", expected=()):
+def save_surplus_matrices(summary, experiment, rates, information, *, utility_reference="zero", expected=(), names=NAMES):
     folder = experiment / "surplus"
     folder.mkdir(parents=True, exist_ok=True)
     reservation = ("at the household's current suburban utility" if utility_reference == "suburbs"
@@ -253,7 +249,7 @@ def save_surplus_matrices(summary, experiment, rates, information, *, utility_re
     for scenario in reported_policies(summary, expected):
         matrix = surplus_matrix(summary, scenario, "consumer_surplus", rates, information)
         matrix.to_csv(folder / f"consumer_surplus_{scenario}.csv")
-        lines.extend([f"## {NAMES[scenario]}", "",
+        lines.extend([f"## {names[scenario]}", "",
                       "| Immigration rate | " + " | ".join(matrix.columns) + " |",
                       "|" + "---|" * (len(information)+1)])
         for rate, row in matrix.iterrows():
@@ -263,24 +259,26 @@ def save_surplus_matrices(summary, experiment, rates, information, *, utility_re
         social[scenario] = surplus_matrix(summary, scenario, "social_surplus", rates, information).T
         social[scenario].to_csv(folder / f"social_surplus_{scenario}.csv")
     (folder / "consumer_surplus.md").write_text("\n".join(lines), encoding="utf-8")
-    plot_social_surplus(social, experiment / "plots" / "social_surplus_matrix")
+    plot_social_surplus(social, experiment / "plots" / "social_surplus_matrix", names=names)
 
 
-def plot_social_surplus(matrices, output):
+def plot_social_surplus(matrices, output, *, names=NAMES):
     """Render the policy matrices in millions with a shared color range."""
     data = {scenario: matrix.to_numpy(dtype=float) / 1_000_000 for scenario, matrix in matrices.items()}
     values = np.concatenate([array[np.isfinite(array)] for array in data.values()])
     norm = Normalize(values.min(), values.max()) if values.size else Normalize(0, 1)
     cmap = plt.get_cmap("Blues").with_extremes(bad="#ECEFF2")
     information_count, rate_count = next(iter(data.values())).shape
-    fig, axes = plt.subplots(1, len(matrices), squeeze=False, sharey=True, layout="constrained",
-                             figsize=(max(13, 2.9*rate_count + 2), max(4.5, .56*information_count + 2.3)))
+    columns = min(3, len(matrices))
+    rows = (len(matrices) + columns - 1) // columns
+    fig, axes = plt.subplots(rows, columns, squeeze=False, sharey=True, layout="constrained",
+                             figsize=(columns * max(4.3, .85*rate_count + 1), rows * max(4.5, .56*information_count + 2.3)))
     fig.get_layout_engine().set(rect=(.015, .095, .965, .88))
     fig.suptitle("Social surplus by policy", fontsize=18, fontweight="bold", color="#243449")
     fig.supxlabel("Annual potential immigration rate", y=.055, fontsize=11)
     fig.supylabel("Tenant and landlord information score", fontsize=11)
     for ax, (scenario, matrix) in zip(axes.flat, matrices.items()):
-        ax.set_title(NAMES[scenario], fontsize=12, fontweight="bold")
+        ax.set_title(names[scenario], fontsize=12, fontweight="bold")
         image = ax.imshow(data[scenario], aspect="auto", cmap=cmap, norm=norm)
         ax.set_xticks(range(rate_count), matrix.columns)
         ax.set_yticks(range(information_count), matrix.index)
@@ -291,5 +289,7 @@ def plot_social_surplus(matrices, output):
             present = np.isfinite(value)
             ax.text(column, row, f"{value:,.1f}" if present else "—", ha="center", va="center",
                     color="white" if present and norm(value) > .73 else "#14273D", fontsize=10)
-    fig.colorbar(image, ax=list(axes.flat), label="Millions of model dollars", shrink=.9)
+    for ax in list(axes.flat)[len(matrices):]:
+        ax.set_visible(False)
+    fig.colorbar(image, ax=list(axes.flat)[:len(matrices)], label="Millions of model dollars", shrink=.9)
     save_figure(fig, output)

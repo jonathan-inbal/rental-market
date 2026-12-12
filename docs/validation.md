@@ -1,8 +1,10 @@
 # Validation history
 
+These dated results describe the versions and saved cities named in each section. The [five-policy forecast audit](landlord-profit.md#forecast-versus-realized-operating-profit) compares historical opening and renewal predictions with realized operating income.
+
 ## Rental pricing horizon, November 30, 2026
 
-The former default rental pricing horizon was 36 months. Version 0.50 uses 12 months plus the expected vacancy at the proposed price. [Active pricing specification](landlord-profit.md)
+Version 0.50 added expected vacancy to a 12-month term. The current default fixes the window at 36 months and prices incumbent renewals by the discounted value of reletting. [Active pricing specification](landlord-profit.md)
 
 The earlier test
 compared the old 240-month horizon with 24, 30 and 36 months. Each standard
@@ -39,8 +41,8 @@ valuation horizon improves typical vacancy predictions without bounding the
 raw forecast at an expensive mandatory ask.
 
 The archived 240-month run replayed with identical events, monthly results,
-new leases and final state. [New runs](../save/rental_horizon_verification) ·
-[Original run](../save/opening_quote_verification/20261130T090540_394535Z_buyout_reset_seed123)
+new leases and final state. New runs (archived `save/rental_horizon_verification`) ·
+Original run (archived `save/opening_quote_verification/20261130T090540_394535Z_buyout_reset_seed123`)
 
 ## Opening quote optimization and vacancy markdowns, November 30, 2026
 
@@ -58,7 +60,7 @@ a monthly lease probability over many years.
 All 280 tests passed. A standard CLI replay reproduced the initial and final
 states, events, monthly ledger, apartment and owner histories, and new leases
 byte for byte. The working model sources matched the hashes in the run archive.
-[Verified run](../save/opening_quote_verification/20261130T090540_394535Z_buyout_reset_seed123) · [Pricing specification](model.md#opening-vacancy-quotes)
+Verified run (archived `save/opening_quote_verification/20261130T090540_394535Z_buyout_reset_seed123`) · [Pricing specification](model.md#opening-vacancy-quotes)
 
 ## Landlord listing pressure and markdown timing, November 23, 2026
 
@@ -82,7 +84,7 @@ The profit-maximizing schedule differed by city. Initial quotes without a stored
 listing-start date count toward the first grace period. The full test suite
 passed (273 tests), and a 360-month standard CLI replay reproduced the event log
 and the monthly, owner, unit and new-lease outputs byte for byte.
-[Regression and quote schedules](../analysis/local_landlord_forecasts/README.md#listing-pressure-regression-and-quote-schedules) · [Archived results](../save/listing_pressure_20261123T190448_296040Z/schedule_by_city.csv)
+[Regression and quote schedules](../analysis/local_landlord_forecasts/README.md#listing-pressure-regression-and-quote-schedules) · Archived results (archived `save/listing_pressure_20261123T190448_296040Z/schedule_by_city.csv`)
 
 ## Joint NYC baseline and matched buyout experiment, November 23, 2026
 
@@ -100,7 +102,7 @@ buyouts changed housing surplus by +$2.29 million in one city and +$0.25
 million in the other. The average household lump-sum credit of $4.14 million
 matched owner payments. Recorded source hashes matched across all 16 runs,
 the saved ledgers reconciled, and all 269 regression tests passed.
-[Experiment design](joint-calibration.md) · [Held-out fit](../save/joint_calibration_20261123T152352_376950Z/held_out_fit.csv) · [Paired results](../save/joint_calibration_20261123T152352_376950Z/buyout_effect_by_seed.csv)
+[Experiment design](joint-calibration.md) · Held-out fit (archived `save/joint_calibration_20261123T152352_376950Z/held_out_fit.csv`) · Paired results (archived `save/joint_calibration_20261123T152352_376950Z/buyout_effect_by_seed.csv`)
 
 ## Version 0.47 reserve supply
 
@@ -124,7 +126,7 @@ are first admissions and first leases over the entire 360 months.
 The standard single-run command also loaded the reserve preset. The 267
 regression tests passed, including entry at a strict threshold, post-entry
 withdrawal and recovery, first-lease rent caps, and snapshot replay.
-[Months 240–360](../save/policy_sweep_900_20261119T002516_546864Z/cumulative_surplus_months_240_360.csv) · [Full-run totals](../save/policy_sweep_900_20261119T002516_546864Z/cumulative_surplus.csv)
+Months 240–360 (archived `save/policy_sweep_900_20261119T002516_546864Z/cumulative_surplus_months_240_360.csv`) · Full-run totals (archived `save/policy_sweep_900_20261119T002516_546864Z/cumulative_surplus.csv`)
 
 ## Version 0.46 completed buyout transfers
 
@@ -136,7 +138,7 @@ completed 65 buyouts totaling $1,520,731.72 and reproduced its event log
 and welfare ledgers byte for byte on replay. Regression checks cover payment
 timing, departures, cohort allocation, unaccepted offers, signed negative
 housing surplus, archived reporting and the zero-unit city.
-[Recalculated sweep](../save/buyout_surplus_restatement_20261118T223353_068912Z/cumulative_surplus_months_240_360.csv) · [Standard run](../save/buyout_credit_check/20261118T223335_766761Z_buyout_reset_seed123/welfare_totals.json)
+Recalculated sweep (archived `save/buyout_surplus_restatement_20261118T223353_068912Z/cumulative_surplus_months_240_360.csv`) · Standard run (archived `save/buyout_credit_check/20261118T223335_766761Z_buyout_reset_seed123/welfare_totals.json`)
 
 ## Version 0.45.1 standard city and immigration sweep
 
@@ -148,7 +150,7 @@ in 295.8 seconds. The 15 runs shared opening leases, portfolios and unit
 qualities. Their saved settings applied 0%, 50% or 100% stabilization according
 to policy. Independent sums from tenant and landlord histories reproduced both
 the full-run and months 240–360 surplus tables within one cent on every row.
-[Sweep settings](../save/policy_sweep_900_20261118T204121_566450Z/experiment.json) · [Months 240–360](../save/policy_sweep_900_20261118T204121_566450Z/cumulative_surplus_months_240_360.csv) · [Full-run totals](../save/policy_sweep_900_20261118T204121_566450Z/cumulative_surplus.csv)
+Sweep settings (archived `save/policy_sweep_900_20261118T204121_566450Z/experiment.json`) · Months 240–360 (archived `save/policy_sweep_900_20261118T204121_566450Z/cumulative_surplus_months_240_360.csv`) · Full-run totals (archived `save/policy_sweep_900_20261118T204121_566450Z/cumulative_surplus.csv`)
 
 ## Version 0.45.0 posted rents and incumbent renewals
 
@@ -158,11 +160,11 @@ An independent reconstruction from public posting events, unit quality and
 owner information scores verified the market estimates and all 586 renewal
 quotes and 240 fresh vacancy asks. A replay of the version 0.44 verification
 run reproduced all 27,337 monthly events under its archived pricing settings.
-[Version 0.45 verification run](../save/posted_rent_verification/20261118T203145_730085Z_buyout_reset_seed123/config_resolved.json)
+Version 0.45 verification run (archived `save/posted_rent_verification/20261118T203145_730085Z_buyout_reset_seed123/config_resolved.json`)
 
 ## Version 0.44.0 renovation horizon
 
-All 257 tests passed. A standard 1,000-unit run saved a 240-month post-construction horizon and started 41 projects in 12 simulated months. Tests reconciled the appraisal to monthly discounted cash-flow differences, including vacancy after completion and zero-interest cases. Replaying a saved 0.43 comparison arm reproduced its event log, monthly metrics, surplus and final state byte for byte. [Verification run settings](../save/renovation_horizon_check/20261118T201034_416449Z_buyout_reset_seed123/config_resolved.json)
+All 257 tests passed. A standard 1,000-unit run saved a 240-month post-construction horizon and started 41 projects in 12 simulated months. Tests reconciled the appraisal to monthly discounted cash-flow differences, including vacancy after completion and zero-interest cases. Replaying a saved 0.43 comparison arm reproduced its event log, monthly metrics, surplus and final state byte for byte. Verification run settings (archived `save/renovation_horizon_check/20261118T201034_416449Z_buyout_reset_seed123/config_resolved.json`)
 
 ## Version 0.43.0 economic review
 

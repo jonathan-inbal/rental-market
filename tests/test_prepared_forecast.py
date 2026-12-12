@@ -134,3 +134,12 @@ class PreparedForecastTests(unittest.TestCase):
         self.assertGreater(actual, 0)
         simulation.rules.valuation = scalar
         self.assertEqual(actual, minimum_ask(value, stay, 50000))
+
+    def test_menu_crosses_matrix_blocks_and_preserves_discount_order(self):
+        simulation, tenant = self.simulation("income_sensitive")
+        rule = simulation.rules.valuation
+        rule = replace(rule, economy=replace(rule.economy, horizon=240))
+        prepared = rule.prepare(tenant, simulation.city, 11)
+        sample = [("A4", 950.), ("A5", tenant.income + 1), ("A6", 1500.)]
+        expected = [prepared(rent, *simulation.bundle(uid), uid, 1000.) for uid, rent in sample]
+        np.testing.assert_array_equal(prepared.vacant_unit_values(sample * 200, 1000.), expected * 200)

@@ -1,11 +1,14 @@
 """Immutable-in-use estimate snapshot; transaction execution is elsewhere."""
 from statistics import median
+from itertools import chain
 
 
 def market_snapshot(city, pricing):
     samples = {nid: [] for nid in city.neighborhoods}
-    for record in [*city.initial_market_rents,*city.rental_history]:
-        if city.month - pricing.lookback_months <= record.month <= city.month:
+    last = city.month
+    first = last - pricing.lookback_months
+    for record in chain(city.initial_market_rents, city.rental_history):
+        if first <= record.month <= last:
             # A zero-rent lease is logged but cannot seed a positive log-price estimate.
             if record.rent > 0:
                 samples[record.neighborhood_id].append(record.rent / record.quality)

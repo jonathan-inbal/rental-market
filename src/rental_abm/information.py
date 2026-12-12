@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+from dataclasses import replace
 import numpy as np
 
 
@@ -15,6 +16,17 @@ def uniform_score(rng, lower, upper):
 
 
 SCORE_RULES = {"uniform": uniform_score}
+
+
+def fixed_information_scores(economy, *, tenant=None, landlord=None):
+    """Apply an experimental information score to each specified role."""
+    changes = {}
+    for role, score in (("tenant", tenant), ("landlord", landlord)):
+        if score is not None:
+            changes[f"{role}_information_rule"] = "uniform"
+            changes[f"{role}_information_min"] = score
+            changes[f"{role}_information_max"] = score
+    return replace(economy, **changes) if changes else economy
 
 
 def initialize_score(agent, role, economy, seed):

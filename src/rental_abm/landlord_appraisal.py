@@ -1,26 +1,18 @@
 """Apply one discounted operating account to the alternatives actually available to an owner."""
-from dataclasses import dataclass
 import math
 
 from .landlord_market import MarketMonth, Observation
+from .landlord_calendar import ConditionOutlook, RenewalEvidence
 from .config import PERPETUAL_STABILIZATION
-from .landlord_profit import Costs, RentForecast, Value, annuity, active_pv
+from .landlord_profit import Costs, RentForecast, markdown_factor
 from .listing_pressure import discounted_months
+from .listing_outcomes import ObservedRounds
 from .maintenance import cost_at_quality
 from .opening_rent import opening_hold_months
 from .vacancy_beliefs import VacancyBeliefs
-from .renovations import RenovationOption, wear_clock_origin, project_menu
-
-
-@dataclass(frozen=True)
-class Entry:
-    rental: Value
-    alternative_pv: float
-    observed: bool
-
-    @property
-    def gain(self):
-        return self.rental.net-self.alternative_pv
+from .renovations import wear_clock_origin, worn_quality
+from .investment import Entry as Entry  # Preserve the public type and older checkpoint imports.
+from .investment import INVESTMENT_DECISIONS, INVESTMENT_VALUATIONS, investment_options
 
 
 class LandlordAppraisal:
@@ -30,49 +22,82 @@ class LandlordAppraisal:
         self.config = config
         self.market = None
         self.beliefs = None
+        self.outcome_evidence = None
         self.decision_month = None
         self.forecasts = {}
         self.renewals = {}
         self.entries = {}
+        self.reserve_project_rents = {}
         self.occupied = {}
         self.occupied_references = {}
 
     def begin_month(self, *, evidence_month=None):
         self.market = MarketMonth.from_city(self.city, self.config, as_of=evidence_month)
+        self.expiries = RenewalEvidence(self.city,self.market.month,self.pricing,self.config.run.seed) if self.pricing.uses_tenancy_calendar else None
+        self.outcome_evidence = None
+        if self.pricing.uses_listing_outcomes:
+            self.outcome_evidence = ObservedRounds(self.city, self.market.month, self.pricing.listing_history_months,
+                                                   self.config.run.seed, self.pricing.own_listing_memory_months)
         if self.pricing.vacancy_belief_rule != "fitted":
             self.beliefs = VacancyBeliefs(self.city, self.market, self.pricing)
         self.decision_month = self.city.month
         self.forecasts.clear()
         self.renewals.clear()
         self.entries.clear()
+        self.reserve_project_rents.clear()
         self.occupied = self.market.contracts
         self.occupied_references.clear()
 
-    def refresh_occupied(self):
-        """After moves and construction, use the contracts in force when quotes are set."""
-        if self.pricing.occupied_rent_cap_multiple is None:
+    def refresh_occupied(self, *, after_projects=False):
+        """Refresh pricing evidence after moves and construction, before owners post asks."""
+        listings = self.pricing.uses_listing_reference
+        if self.pricing.occupied_rent_cap_multiple is None and not listings:
             return
+        if self.decision_month != self.city.month:
+            self.begin_month()
+        inventory_changed = listings and self.market.refresh_listing_inventory(self.city)
+        if inventory_changed and self.beliefs is not None:
+            self.beliefs = VacancyBeliefs(self.city, self.market, self.pricing)
         occupied = {}
         for aid, lease in self.city.leases.items():
             u = self.city.apartments[aid]
             occupied.setdefault(u.neighborhood_id, []).append(Observation(aid,u.quality,lease.rent))
+        if after_projects and not inventory_changed and occupied == self.occupied:
+            # A vacant construction start or a future notice leaves the cap
+            # samples intact. A displacement or a changed comparable does not.
+            return
         self.occupied = occupied
         self.occupied_references.clear()
         self.forecasts.clear()
         self.renewals.clear()
         self.entries.clear()
+        self.reserve_project_rents.clear()
 
-    def forecast(self, unit, quality=None, delay=0, *, rent_month=None):
+    def evidence(self, unit, quality):
+        """The same owner-visible comparables feed cash forecasts and saved estimates."""
+        if self.decision_month != self.city.month:
+            self.begin_month()
+        owner = self.city.landlords[unit.owner_id]
+        return self.market.evidence(owner.id, unit.neighborhood_id, owner.information_score, unit.id, quality, unit.last_rent)
+
+    def forecast(self, unit, quality=None, delay=0, *, rent_month=None, after_renovation=False):
         if self.decision_month != self.city.month:
             self.begin_month()
         q = unit.quality if quality is None else quality
         ceiling = self.policy.maximum_legal_rent(unit,self.city.month+delay if rent_month is None else rent_month,new_lease=True)
         lease=self.city.leases.get(unit.id)
-        key = (unit.id,q,ceiling,unit.operating_cost,unit.maintenance_rent_surcharge,
-               unit.last_rent,delay,lease.start_month if lease else None)
+        start_offset = (max(0, rent_month-self.city.month)
+                        if rent_month is not None and self.pricing.renewal_pricing_rule == "vacancy_parity" else 0)
+        if start_offset and self.pricing.uses_tenancy_calendar and self.economy.degradation_enabled:
+            age = self.city.month-wear_clock_origin(unit)
+            interval = self.economy.degradation_interval_months
+            q = worn_quality(q,(age+start_offset)//interval-age//interval,self.economy)
+        include_own = not after_renovation and q == unit.quality
+        key = (unit.id,q,ceiling,start_offset,unit.operating_cost,unit.maintenance_rent_surcharge,
+               unit.last_rent,delay,lease.start_month if lease else None,include_own,after_renovation)
         if key not in self.forecasts:
             owner, area = self.city.landlords[unit.owner_id],unit.neighborhood_id
-            ev = self.market.evidence(owner.id,area,owner.information_score,unit.id,q,unit.last_rent)
+            ev = self.evidence(unit, q)
             e = self.economy
             surcharge = unit.maintenance_rent_surcharge
             reassessed = self.market.assessment(owner.id,area,owner.information_score,unit.id,q,
@@ -82,14 +107,22 @@ class LandlordAppraisal:
             growth = 1+e.monthly_inflation_rate
             # During construction, assessments use the existing quality until completion.
             # The first review at or after handover can reflect the new quality.
-            if delay and q != unit.quality and review < delay:
-                old_estimate = self.market.assessment(owner.id,area,owner.information_score,unit.id,
-                                                      unit.quality,e.maintenance_rent_share,surcharge)
-                surcharge = old_estimate
+            if delay and (q != unit.quality or after_renovation) and review < delay:
+                if self.pricing.uses_tenancy_calendar and after_renovation:
+                    # The bill in force at handover may have been assessed after a wear
+                    # event during construction, before the target quality existed.
+                    surcharge = self.forecast(unit).condition_periods(delay)[-1].assessment
+                else:
+                    surcharge = self.market.assessment(owner.id,area,owner.information_score,unit.id,
+                                                       unit.quality,e.maintenance_rent_share,surcharge)
                 review += math.ceil((delay-review)/e.maintenance_rent_review_months)*e.maintenance_rent_review_months
             fixed = cost-unit.maintenance_rent_surcharge
+            fixed *= growth**start_offset
+            review = max(0, review-start_offset)
             costs = Costs(fixed,surcharge,reassessed,review,growth)
             regulated = self.policy.regulated(unit)
+            outlook = (ConditionOutlook(unit,q,self,owner,costs,as_of=self.city.month+start_offset,
+                                        handover=delay if after_renovation else 0) if self.expiries else None)
             future_cost = fixed*growth**delay+(reassessed if review <= delay else surcharge)
             floor = min(ceiling,future_cost*(1 if regulated else self.pricing.vacancy_floor_multiple))
             # The same law that constrains today's quote also governs future
@@ -101,10 +134,17 @@ class LandlordAppraisal:
                                                tenure=max(0,self.city.month-lease.start_month) if lease else 0,
                                                contract_cap=getattr(self.policy, "annual_cap", None),
                                                review_interval=self.policy.review_interval,
+                                               outlook=outlook, retention=self.expiries.retention(owner,area,regulated) if self.expiries else None,
                                                vacancy_demand=(self.beliefs.demand(owner, unit, q, unit.last_rent)
                                                                if self.beliefs else None))
             multiple = self.pricing.occupied_rent_cap_multiple
-            if multiple is not None:
+            if self.pricing.uses_listing_reference:
+                f = self.forecasts[key]
+                reference = ev.listing_reference
+                f.cap_reference = reference[:3] if reference is not None else (None, 0, "no_visible_listings")
+                if multiple is not None and reference is not None:
+                    f.quote_ceiling = min(ceiling, multiple*reference.rent)
+            elif multiple is not None:
                 f = self.forecasts[key]
                 # All owners use the same occupied contracts for this cap at this point in the month.
                 reference_key = area, q
@@ -114,6 +154,8 @@ class LandlordAppraisal:
                 mean = f.cap_reference[0]
                 if mean is not None:
                     f.quote_ceiling = min(ceiling,multiple*mean)
+            if self.outcome_evidence is not None:
+                self.outcome_evidence.configure(self.forecasts[key], unit, q, owner, include_own=include_own)
         return self.forecasts[key]
 
     def opening(self,unit,*,rent=None,age=0):
@@ -154,28 +196,32 @@ class LandlordAppraisal:
         return self.renewals[key]
 
     def entry(self,unit):
-        f = self.forecast(unit)
+        if self.decision_month != self.city.month:
+            self.begin_month()
         if unit.id not in self.entries:
+            f = self.forecast(unit)
             reserve = unit.is_reserve
             h = None if f.variable_horizon else self.pricing.opening_horizon_months
             if reserve and unit.reservation_profit_share is None:
                 h = self.pricing.reserve_horizon_months
-            rental = f.opening(f.floor,h)
-            opportunity = 0.
-            if unit.reservation_profit_share is not None:
-                opportunity = self.required_profit(unit, rental)
-            elif reserve:
-                growth = 1+self.economy.monthly_inflation_rate
-                # Once an unsold unit reaches the deadline it returns to alternative use.
-                k = h if f.regulated else self.pricing.vacancy_deadline_months
-                indexed_active = rental.indexed_active
-                if indexed_active is None:
-                    indexed_active = (rental.active if growth == 1. else
-                                      active_pv(h,f.v*growth,k,rental.unlet)/growth)
-                opportunity = float(indexed_active)*unit.reserve_value*growth**self.city.month
-            seen = bool(f.evidence.signed_count or f.evidence.priced_count)
-            self.entries[unit.id] = Entry(rental,opportunity,seen)
+            e = self.economy
+            values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](self, unit, notice=0)
+            self.entries[unit.id] = INVESTMENT_DECISIONS[e.renovation_decision_rule].entry(values, h)
         return self.entries[unit.id]
+
+    def _project_rental(self, unit, target, quality, horizon, delay):
+        if unit.id not in self.city.reserve_apartments:
+            return target.opening(target.floor, horizon, delay=delay)
+        # Never-admitted units have no incumbent. Some yield identical owner
+        # evidence, legal limits and costs at the target quality. Only the
+        # rental cash flows are interchangeable: each project's hurdle, wear,
+        # construction bill and available funds still belong to that unit.
+        calendar = target.condition_periods(horizon) if self.pricing.uses_tenancy_calendar else None
+        key = (quality, horizon, delay, target.evidence, target.vacancy_demand, target.costs, calendar, target.retention,
+               target.regulated, target.perpetual, target.ceiling, target.quote_ceiling, target.floor, target.opening_candidates)
+        if key not in self.reserve_project_rents:
+            self.reserve_project_rents[key] = target.opening(target.floor, horizon, delay=delay)
+        return self.reserve_project_rents[key]
 
     @staticmethod
     def required_profit(unit, rental, fixed_upkeep=None):
@@ -185,6 +231,14 @@ class LandlordAppraisal:
         fixed = unit.operating_cost-unit.maintenance_rent_surcharge if fixed_upkeep is None else fixed_upkeep
         months = rental.active if rental.indexed_active is None else rental.indexed_active
         return unit.reservation_profit_share * fixed * months
+
+    def opening_hold(self, unit):
+        if self.pricing.vacancy_markdown_rule in ("fixed", "milestones"):
+            return self.pricing.vacancy_markdown_after_months
+        wait = unit.opening_expected_wait
+        if wait is None:
+            wait = self.opening(unit,rent=unit.asking_rent).wait
+        return opening_hold_months(wait)
 
     def continuing_quote(self,unit):
         if unit.withdrawn:
@@ -196,117 +250,53 @@ class LandlordAppraisal:
         age = max(0,self.city.month-start)
         if unit.last_listing_month is None:
             return self.opening(unit,age=age).rent,age,None
-        wait = unit.opening_expected_wait
-        if wait is None:
-            wait = self.opening(unit,rent=unit.asking_rent).wait
-        hold = opening_hold_months(wait)
-        elapsed = discounted_months(self.city.month,unit.last_listing_month,start,hold)
+        hold = self.opening_hold(unit)
+        p = self.pricing
+        if p.markdown_milestones:
+            last_age = max(0, unit.last_listing_month-start)
+            factor = float(markdown_factor(p.vacancy_discount_rate, hold, age-last_age,
+                                           age=last_age, milestones=p.markdown_milestones))
+        else:
+            elapsed = discounted_months(self.city.month,unit.last_listing_month,start,hold)
+            factor = (1-p.vacancy_discount_rate)**elapsed
         f = self.forecast(unit)
-        quote = min(f.quote_ceiling,max(f.floor,unit.asking_rent*(1-self.pricing.vacancy_discount_rate)**elapsed))
+        quote = min(f.quote_ceiling,max(f.floor,unit.asking_rent*factor))
         return quote,age,max(1,hold-age)
 
-    def projects(self,unit,*,notice=0):
-        e = self.economy
-        cash = self.city.landlords[unit.owner_id].cash
-        groups = {}
-        for gain, cost, duration, h, target in project_menu(unit, e, self.city.month + notice, cash):
-            if duration + notice < h:
-                groups.setdefault(h, []).append((gain, cost, duration, target))
-        return [option for h, menu in groups.items() for option in self._project_values(unit, notice, h, menu)]
+    def withdrawal_wait(self, unit):
+        """Conditional time to the first rent payment if today's listing continues."""
+        f = self.forecast(unit)
+        if f.quote_ceiling < f.floor:
+            return 0., math.inf
+        quote, age, hold = self.continuing_quote(unit)
+        if hold is None:
+            hold = (max(1,self.pricing.vacancy_markdown_after_months-age)
+                    if self.pricing.vacancy_markdown_rule in ("fixed", "milestones") else opening_hold_months(self.opening(unit,age=age).wait))
+        return quote, float(f.additional_unpaid_wait(quote,age,hold)[0])
+
+    def projects(self, unit, *, notice=0, audit=None):
+        return investment_options(self, unit, notice, audit)
 
     def _construction_flows(self, unit, notice, duration):
         """Discount upkeep and required profit at the existing quality until handover."""
         e = self.economy
+        if self.pricing.uses_tenancy_calendar:
+            f = self.forecast(unit)
+            horizon = notice + duration
+            upkeep = f.calendar_costs(horizon,notice,duration,0.)[0]
+            # Foregone alternative-use value during construction, only for the archived hurdle rule.
+            basis = f.calendar_costs(horizon,notice,0,1.)[1]
+            return upkeep, (unit.reservation_profit_share or 0.)*basis
         age = self.city.month - wear_clock_origin(unit)
         upkeep = required = 0.
         for offset in range(notice, notice+duration):
             ticks = (age+offset)//e.degradation_interval_months-age//e.degradation_interval_months if e.degradation_enabled else 0
-            quality = min(unit.quality, max(e.minimum_quality, unit.quality-ticks*e.degradation_quality_loss))
+            quality = worn_quality(unit.quality,ticks,e)
             forecast = self.forecast(unit,quality)
             costs, v = forecast.costs, forecast.v
             upkeep += v**offset * costs.pv(1,v,1,0.,offset)
             required += (unit.reservation_profit_share or 0.)*costs.fixed*costs.monthly_growth**offset*v**(1+offset)
         return upkeep, required
-
-    def _project_values(self, unit, notice, h, feasible):
-        e = self.economy
-        f = self.forecast(unit)
-        dormant = unit.withdrawn or unit.state == "reserve"
-        if unit.reservation_profit_share is not None and not dormant and unit.id not in self.city.leases:
-            operation = self.vacant_operation(unit)
-            idle = operation.net < self.required_profit(unit, operation)
-        elif dormant:
-            decision = self.entry(unit)
-            if unit.reservation_profit_share is not None and not decision.observed:
-                return []
-            threshold = 0. if unit.reservation_profit_share is not None else max(0.,unit.withdrawn_profit_pv or 0.)
-            idle = not decision.observed or (decision.gain < 0. if unit.reservation_profit_share is not None else decision.gain <= threshold)
-        else:
-            idle = False
-        if idle:
-            def baseline(period):
-                return 0.
-            base = base_wait = 0.
-        elif unit.id in self.city.leases:
-            def baseline(period):
-                # Notice-month rent and maintenance are common to both alternatives.
-                value = self.renewal(unit,period-notice,effective_month=self.city.month+notice)
-                return f.v**notice * value.net
-            current = self.renewal(unit,h-notice,effective_month=self.city.month+notice)
-            base, base_wait = f.v**notice * current.net, current.wait
-        elif not dormant and unit.available_from > self.city.month:
-            release_in = unit.available_from-self.city.month
-            def baseline(period):
-                return f.after_departure(f.floor,period,release_in=release_in).net
-            current = f.after_departure(f.floor,h,release_in=release_in)
-            base, base_wait = current.net, current.wait
-        else:
-            quote,age,hold = self.continuing_quote(unit)
-            def baseline(period):
-                return f.opening(f.floor,period,rent=quote,age=age,hold=hold).net
-            current = f.opening(f.floor,h,rent=quote,age=age,hold=hold)
-            base, base_wait = current.net, current.wait
-        idle_alternative = (base < 0 and f.regulated and unit.id not in self.city.leases
-                            and self.pricing.stabilized_withdrawal_rule == "operating_loss")
-        if idle_alternative:
-            # The owner can leave a vacant unit idle for zero operating profit.
-            base = base_wait = 0.
-        a = annuity(h,f.v)
-        options = []
-        carrying_costs = {}
-        missed_by_delay = {}
-        for gain,cost,duration,full_target in feasible:
-            delay = duration + notice
-            handover_quality = unit.quality
-            if e.degradation_enabled:
-                wear_age = self.city.month-wear_clock_origin(unit)
-                ticks = (wear_age+delay)//e.degradation_interval_months-wear_age//e.degradation_interval_months
-                handover_quality = min(unit.quality,max(e.minimum_quality,unit.quality-ticks*e.degradation_quality_loss))
-            quality = full_target if full_target is not None else handover_quality+gain
-            target = self.forecast(unit,quality,delay)
-            rental = target.opening(target.floor,h,delay=delay)
-            if duration not in carrying_costs:
-                carrying_costs[duration] = (self._construction_flows(unit, notice, duration)
-                                           if e.renovation_cost_rule == "fixed" else (0., 0.))
-            construction, construction_hurdle = carrying_costs[duration]
-            hurdle = self.required_profit(unit, rental, target.costs.fixed) + construction_hurdle
-            improvement = rental.net - construction - base
-            discounted_cost = cost * f.v**notice
-            if improvement <= discounted_cost or (unit.reservation_profit_share is not None and
-                    rental.net-construction-discounted_cost <= hurdle):
-                continue
-            if delay not in missed_by_delay:
-                missed_by_delay[delay] = 0. if idle_alternative else baseline(delay)
-            missed = missed_by_delay[delay]
-            failure,signed,conditional_wait = target.lease_outcomes(rental)
-            options.append(RenovationOption(gain,duration,cost,signed,
-                           target.costs.fixed+target.costs.reassessed,base/a,improvement/a,
-                           improvement+missed,missed,improvement-discounted_cost,conditional_wait,base_wait,
-                           baseline_operating_pv=base,project_operating_pv=rental.net-construction,valuation_months=h,full_target=full_target,
-                           construction_upkeep_pv=construction,reservation_profit_pv=hurdle,
-                           equivalent_monthly_gain=(improvement-discounted_cost)/a,
-                           project_opening_quote=rental.rent,probability_unlet_at_pricing_cutoff=failure))
-        return options
 
     def buyout_alternatives(self,unit,renewal):
         h,e = self.economy.buyout_landlord_months,self.economy

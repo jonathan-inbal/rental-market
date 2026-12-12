@@ -11,17 +11,15 @@ import numpy as np
 import pandas as pd
 
 from profit_data import ROOT, decisions
-from fit_landlord_profit import ARCHIVE, H, logistic, score_chunk
+from fit_landlord_profit import H, logistic, score_chunk
 from rental_abm.config import DEFAULT_CONFIG_PATH,load_config
 from rental_abm.landlord_market import TENANCY_FEATURES
 from rental_abm.landlord_profit import annuity
 from rental_abm.profit_coefficients import ProfitModel
 from tenancy_data import fit_profiles
 
-BASELINE=ROOT/"save/20261130T105924_697032Z_buyout_reset_seed123"
 MODEL_FILE=ROOT/"src/rental_abm/tenancy_forecast.json"
 RESULT=Path(__file__).with_name("tenancy_backtest.json")
-SCHEDULE_ARCHIVE=ROOT/"save/listing_pressure_20261123T190448_296040Z"
 
 
 def datasets(archive,baseline,schedules):
@@ -157,9 +155,9 @@ def publish(path,content):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive",type=Path,default=ARCHIVE)
-    parser.add_argument("--baseline",type=Path,default=BASELINE)
-    parser.add_argument("--schedules",type=Path,default=SCHEDULE_ARCHIVE)
+    parser.add_argument("--archive",type=Path,required=True)
+    parser.add_argument("--baseline",type=Path,required=True)
+    parser.add_argument("--schedules",type=Path,required=True)
     parser.add_argument("--cache",type=Path,help="Private intermediate data from these exact inputs")
     parser.add_argument("--workers",type=int,default=3)
     parser.add_argument("--model",type=Path,default=MODEL_FILE)

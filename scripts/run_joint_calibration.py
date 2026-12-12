@@ -20,6 +20,7 @@ from rental_abm.forecast_diagnostics import forecast_diagnostics
 from rental_abm.initialization import apply_stabilization_to_opening_city
 from rental_abm.joint_calibration import RGB, SCALES, TARGETS, baseline_moments, joint_loss, save_summary_figure, welfare_row, window_rows
 from rental_abm.policy_comparison import save_matched_accounts
+from rental_abm.plotting import plot_surplus_comparison
 from rental_abm.simulation import Simulation
 from rental_abm.storage import write_json
 
@@ -218,6 +219,7 @@ def main():
         fit["standardized_gap"] = (fit.held_out-fit.target)/fit.scale
         fit.to_csv(root/"held_out_fit.csv",index_label="moment")
         save_summary_figure(root,report,fit)
+        plot_surplus_comparison(held_out.values(), root / "plots", window=(first, last))
         evidence_reports(root,evidence,first,last)
         if args.evidence_sweep:
             historical = [({"policy":r.scenario,"immigration_rate":r.immigration_rate,"information":r.information_score,"seed":r.seed},

@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 
 import numpy as np
+import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
@@ -30,6 +31,15 @@ def append_csv(path, rows):
         if new:
             writer.writeheader()
         writer.writerows(rows)
+
+
+def select_listings(pool, seed):
+    # Use only pre-search evidence. Give each distinct unit one random opening,
+    # then draw ten units per tertile. Keep identical vacancy rates together.
+    draws = pool.sample(frac=1, random_state=seed).drop_duplicates("unit").copy()
+    draws["band"] = pd.qcut(draws.vacancy, 3, labels=["low", "medium", "high"])
+    return (draws.groupby("band", observed=True).head(10)
+            .sort_values(["month", "unit"]).reset_index(drop=True))
 
 
 class MatchedOrder:
@@ -65,9 +75,10 @@ class ListingExperiment(Simulation):
             append_csv(self.output / "baseline_event_hashes.csv", [dict(month=month, digest=event_digest(self.events))])
         return metrics
 
-    def _visible_units(self, tenant, available, rng, *, complete_legacy_search=False):
+    def _visible_units(self, tenant, available, rng, *, opening_match=False, complete_legacy_search=False):
         if self.city.month < FIRST:
-            return super()._visible_units(tenant, available, rng, complete_legacy_search=complete_legacy_search)
+            return super()._visible_units(tenant, available, rng, opening_match=opening_match,
+                                          complete_legacy_search=complete_legacy_search)
         # Uniform fixed-size samples. The same tenant assigns the same random
         # priorities to the same physical units in every branch that month.
         n = sample_size(len(available), tenant.information_score)
@@ -85,7 +96,8 @@ class ListingExperiment(Simulation):
         month = self.city.month
         if not FIRST <= month <= LAST:
             return
-        openings = [e for e in self.events if e["event"] == "listing_priced" and e.get("optimized_opening")
+        openings = [e for e in self.events if e["event"] == "listing_priced"
+                    and (e.get("optimized_opening") or e.get("opening_quote_rule") == "listing_price_buckets")
                     and e["listing_age"] == 0]
         if self.output and openings:
             stock = Counter(a.neighborhood_id for a in self.city.apartments.values() if a.on_market)

@@ -138,7 +138,7 @@ class OpeningRentTests(unittest.TestCase):
             cfg = load_config(path)
             self.assertEqual(cfg.pricing.opening_rent_rule, "shared_profit")
             self.assertEqual((cfg.pricing.opening_horizon_months,cfg.pricing.rental_horizon_rule),
-                             (12,"term_plus_vacancy"))
+                             (36,"fixed"))
         cfg = configuration()
         with tempfile.TemporaryDirectory() as tmp:
             raw = cfg.as_dict()

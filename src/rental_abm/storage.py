@@ -3,6 +3,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 import csv
+import gzip
 import json
 import math
 import numpy as np
@@ -17,6 +18,11 @@ from . import __version__
 
 
 def json_safe(value):
+    kind = type(value)
+    if kind is float:
+        return value if math.isfinite(value) else None
+    if kind is str or kind is int or kind is bool or value is None:
+        return value
     if isinstance(value, np.generic):
         return json_safe(value.item())
     if isinstance(value, dict):
@@ -26,6 +32,9 @@ def json_safe(value):
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
+
+
+_event_encoder = json.JSONEncoder(allow_nan=False)
 
 
 def write_json(path, data, *, sort_keys=True):
@@ -102,6 +111,15 @@ class RunStore:
                                               "rent", "quality", "regulated", "reason", "listing_wait", "market_priced"])
         self.ensure_table("renovation_starts.csv", ["month", "apartment_id", "landlord_id",
                                                    "quality_gain", "project_type", "full_target", "cost", "completion_month", "occupied"])
+        if config.economy.renovation_evidence == "shared_profit":
+            self.ensure_table("renovation_decisions.csv.gz", [
+                "month", "apartment_id", "landlord_id", "state", "current_quality", "quality_gain", "full_target",
+                "target_quality", "duration", "horizon", "cost", "available_cash", "cash_at_allocation",
+                "ordinary_eligible_month", "opening_ask", "match_probability", "target_peer_rounds",
+                "as_is_ask", "as_is_first_probability", "as_is_own_rounds", "as_is_floor_failures", "as_is_peer_rounds",
+                "as_is_operating_pv", "as_is_exit_pv", "immediate_outside_pv", "comparison", "comparison_pv",
+                "construction_upkeep_pv", "project_operating_pv_after_bill", "project_exit_pv", "project_pv",
+                "reservation_hurdle_pv", "incremental_pv", "result"])
         # Empty cities still publish valid, header-only agent tables.
         self.ensure_table("tenants.csv", ["month", "tenant_id", "status", "arrival_month", "entry_month", "exit_month",
                          "regulated", "demographic_group", "information_score",
@@ -114,9 +132,9 @@ class RunStore:
                          "next_review_month", "available_from", "reserved", "withdrawn", "state", "renovation_end_month", "last_renovation_month",
                          "initial_renovation_eligible_month", "next_renovation_eligible_month",
                          "renovation_quality_gain", "last_degradation_month", "initial_wear_age_months",
-                         "next_degradation_month", "maintenance_paid", "reserve_value", "reservation_profit", "reservation_profit_share", "reserve_stock", "renovation_target", "reserve_first_entry_month", "reserve_first_lease_month"])
+                         "next_degradation_month", "maintenance_paid", "withdrawn_cost_paid", "reserve_value", "reservation_profit", "reservation_profit_share", "reserve_stock", "renovation_target", "reserve_first_entry_month", "reserve_first_lease_month"])
         self.ensure_table("landlords.csv", ["month", "landlord_id", "cash", "owned_count", "work_neighborhood_id", "information_score",
-                         "gross_rental_income", "operating_costs", "operating_profit", "renovation_costs",
+                         "gross_rental_income", "operating_costs", "withdrawn_costs", "operating_profit", "renovation_costs",
                          "buyout_payments", "turnover_costs", "rent_assessment", "total_expenses", "net_income_after_expenses", "escrow", "unactivated_reserve_rights"])
         self.ensure_table("neighborhoods.csv", ["month", "neighborhood_id", "grid_x", "grid_y",
                          "base_desirability", "desirability", "income_adjustment", "mean_income",
@@ -125,10 +143,15 @@ class RunStore:
 
     def ensure_table(self, name, fields):
         if name not in self.tables:
-            handle = (self.path / name).open("w", newline="", encoding="utf-8")
+            path = self.path / name
+            handle = (gzip.open(path, "wt", encoding="utf-8", newline="", compresslevel=1)
+                      if path.suffix == ".gz" else path.open("w", newline="", encoding="utf-8"))
             writer = csv.DictWriter(handle, fieldnames=fields)
             writer.writeheader()
             self.tables[name] = handle, writer
+
+    def write_renovation_decisions(self, rows):
+        self.tables["renovation_decisions.csv.gz"][1].writerows(rows)
 
     def append(self, name, row):
         row = json_safe(row)
@@ -138,7 +161,13 @@ class RunStore:
 
     def emit(self, event):
         self.event_id += 1
-        self.events.write(json.dumps(json_safe(dict(event_id=self.event_id, **event)), allow_nan=False) + "\n")
+        record = dict(event_id=self.event_id, **event)
+        try:
+            line = _event_encoder.encode(record)
+        except (TypeError, ValueError):
+            # Scientific scalars and non-finite utilities need normalization.
+            line = _event_encoder.encode(json_safe(record))
+        self.events.write(line + "\n")
         if event["event"] == "lease_started":
             fields = self.tables["new_leases.csv"][1].fieldnames
             self.append("new_leases.csv", {k: event.get(k) for k in fields})

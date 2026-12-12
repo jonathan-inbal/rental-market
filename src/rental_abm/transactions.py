@@ -5,6 +5,7 @@ from .decisions.valuation import annuity_payment
 from .decisions.utility import income_budget
 from .entities import Lease, RentalRecord, BuyoutIncomeStream, RenovationNotice
 from .information import information_rng
+from .opening_rent import exceeds_wait_limit
 from .reserve import admit_reserve
 from .renovations import renovation_eligible_month
 
@@ -17,13 +18,14 @@ class Transactions:
     def __init__(self, city, policy, emit, monthly_discount_rate, payout_months, *,
                  withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24,
                  renovation_tenancy="displace", renovation_notice_required=False, stabilized_withdrawal_rule="operating_loss",
-                 withdrawal_cooldown_months=(6, 18), seed=0):
+                 withdrawal_cooldown_months=(6, 18), withdrawal_max_wait_months=6., seed=0):
         self.renovation_tenancy = renovation_tenancy
         self.renovation_notice_required = renovation_notice_required
         self.city, self.policy, self.emit = city, policy, emit
         self.monthly_discount_rate = monthly_discount_rate
         self.payout_months = payout_months
         self.vacancy_deadline_months = vacancy_deadline_months
+        self.withdrawal_max_wait_months = withdrawal_max_wait_months
         self.withdrawal_cooldown_months = withdrawal_cooldown_months
         self.seed = seed
         self.vacancy_floor_months = vacancy_floor_months
@@ -128,12 +130,22 @@ class Transactions:
         return unit.withdrawn and self.city.month < self.withdrawal_reentry_month(unit)
 
     def withdraw_apartment(self, apartment_id, proposed_rent, reason, *, market_estimate=None, pricing_market_estimate=None,
-                           expected_receipts_pv=None, expected_expenses_pv=None, required_profit_pv=None):
+                           expected_receipts_pv=None, expected_expenses_pv=None, required_profit_pv=None,
+                           expected_wait=None):
         city = self.city
         a = city.apartments[apartment_id]
         regulated = self.policy.regulated(a)
         hurdle_test = required_profit_pv is not None
-        if hurdle_test:
+        wait_review = self.withdrawal_rule == "vacancy_wait_review"
+        if a.id in city.reserved_ids():
+            raise TransactionError("reserved quotes must be honored")
+        if wait_review:
+            if (a.id in city.leases or a.id in city.renovation_notices or
+                    a.completed_vacant_months(city.month) < self.vacancy_deadline_months):
+                raise TransactionError("withdrawal requires a complete uninterrupted vacancy spell")
+            if expected_wait is None or not exceeds_wait_limit(expected_wait,self.withdrawal_max_wait_months):
+                raise TransactionError("withdrawal requires an expected remaining wait above the limit")
+        elif hurdle_test:
             if (a.reservation_profit_share is None or a.id in city.leases or a.id in city.renovation_notices
                     or not all(x is not None and math.isfinite(x) and x >= 0 for x in
                                (expected_receipts_pv, expected_expenses_pv, required_profit_pv))
@@ -148,8 +160,6 @@ class Transactions:
                         for v in (expected_receipts_pv, expected_expenses_pv))
                     or expected_receipts_pv >= expected_expenses_pv):
                 raise TransactionError("stabilized withdrawal requires a forecast operating loss")
-        if a.id in city.reserved_ids():
-            raise TransactionError("reserved quotes must be honored")
         if not a.on_market:
             raise TransactionError("apartment is not on market")
         if not math.isfinite(proposed_rent) or proposed_rent < 0:
@@ -169,7 +179,7 @@ class Transactions:
         lease=city.leases.get(a.id)
         if market_estimate is not None and (not math.isfinite(market_estimate) or market_estimate < 0):
             raise TransactionError("withdrawal requires a finite nonnegative market estimate")
-        if not hurdle_test and market_estimate is not None and not regulated:
+        if not wait_review and not hurdle_test and market_estimate is not None and not regulated:
             if market_estimate+1e-8>=a.operating_cost:
                 raise TransactionError("withdrawal requires a below-cost unit-specific market estimate")
             if proposed_rent+1e-8>=a.operating_cost:
@@ -208,12 +218,13 @@ class Transactions:
                   pricing_market_estimate=pricing_market_estimate,
                   market_minus_maintenance=market_estimate-a.operating_cost if market_estimate is not None else None,
                   previous_asking_rent=previous_asking_rent,previous_contract_rent=previous_contract_rent,
-                  withdrawal_rule="reservation_profit" if hurdle_test else ("stabilized_operating_loss" if regulated else self.withdrawal_rule),
+                  withdrawal_rule=self.withdrawal_rule if wait_review else (
+                      "reservation_profit" if hurdle_test else ("stabilized_operating_loss" if regulated else self.withdrawal_rule)),
                   required_profit_pv=required_profit_pv, reservation_profit=a.reservation_profit,
                   **({"earliest_reentry_month": a.earliest_reentry_month}
                      if a.earliest_reentry_month > city.month else {}),
                   **(dict(expected_receipts_pv=expected_receipts_pv, expected_expenses_pv=expected_expenses_pv,
-                          expected_operating_profit_pv=expected_receipts_pv-expected_expenses_pv) if regulated or hurdle_test else {}),
+                          expected_operating_profit_pv=expected_receipts_pv-expected_expenses_pv) if not wait_review and (regulated or hurdle_test) else {}),
                   prospective_operating_profit=proposed_rent-a.operating_cost, reason=reason)
 
     def announce_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None):

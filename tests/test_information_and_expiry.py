@@ -55,6 +55,21 @@ class InformationAndExpiryTests(unittest.TestCase):
         tenant.information_score = 1
         self.assertEqual(simulation._visible_units(tenant, units, simulation.search_rng), units)
 
+    def test_opening_limit_is_independent_of_information_and_ends_after_matching(self):
+        cfg = self.settings()
+        cfg = replace(cfg, run=replace(cfg.run, initial_listing_limit=40))
+        sim = Simulation(cfg)
+        tenant = sim.city.tenants["T1"]
+        units = [replace(sim.city.apartments["A6"], id=f"A{i:03}") for i in range(200)]
+        tenant.information_score = 0
+        opening = sim._visible_units(tenant, units, sim.search_rng, opening_match=True)
+        self.assertEqual(len({unit.id for unit in opening}), 40)
+        self.assertNotEqual(opening, units[:40])
+        self.assertEqual(sim._visible_units(tenant, units[:12], sim.search_rng, opening_match=True), units[:12])
+        self.assertEqual(sim._visible_units(tenant, units, sim.search_rng), [])
+        tenant.information_score = .75
+        self.assertEqual(len(sim._visible_units(tenant, units, sim.search_rng)), 150)
+
     def pricing_case(self, score):
         simulation = Simulation(self.settings(landlord_information_min=score, landlord_information_max=score))
         city = simulation.city

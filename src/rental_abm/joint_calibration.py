@@ -6,6 +6,7 @@ import pandas as pd
 
 from .calibration import TARGETS as NYC
 from .plotting import plt, save_figure
+from .report_window import window_rows
 
 
 RGB = "https://rentguidelinesboard.cityofnewyork.us/wp-content/uploads/2025/03/2025-IE-Study.pdf"
@@ -13,13 +14,6 @@ RGB = "https://rentguidelinesboard.cityofnewyork.us/wp-content/uploads/2025/03/2
 TARGETS = {key: NYC[key] for key in ("available_rental_vacancy", "recent_mover_share", "median_monthly_rent")}
 TARGETS["owner_operating_margin"] = 1 - .695
 SCALES = dict(zip(TARGETS, (.05, .05, 250., .10)))
-
-
-def window_rows(table, first, last):
-    frame = table.loc[table.month.between(first, last)].sort_values("month")
-    if frame.month.tolist() != list(range(first, last + 1)):
-        raise ValueError(f"Expected one record per month from {first} through {last}")
-    return frame
 
 
 def baseline_moments(path, first, last):
@@ -50,8 +44,8 @@ def welfare_row(path, matched, first, last, monthly_inflation):
                 housing_social_surplus=w.social_surplus, landlord_cash_profit=w.landlord_cash_profit,
                 common_price_consumer_surplus=m.common_price_consumer_surplus.sum(),
                 common_price_social_surplus=m.common_price_social_surplus.sum(),
-                resource_adjusted_social_surplus=w.social_surplus - w.fixed_upkeep - w.turnover_costs - forgone,
-                fixed_upkeep=w.fixed_upkeep, turnover_costs=w.turnover_costs, reserve_opportunity_cost=forgone,
+                resource_adjusted_social_surplus=w.social_surplus - w.fixed_upkeep - w.get("withdrawn_costs",0.) - w.turnover_costs - forgone,
+                fixed_upkeep=w.fixed_upkeep, withdrawn_costs=w.get("withdrawn_costs",0.), turnover_costs=w.turnover_costs, reserve_opportunity_cost=forgone,
                 opening_cohort_income_gain=m.realized_bundle_income_gain.sum(min_count=1),
                 opening_cohort_unvalued_months=m.unvalued_households.sum(), resident_months=w.resident_months,
                 buyout_receipts=w.get("buyout_lump_sums_received", 0.), buyouts_paid=w.buyout_payments)

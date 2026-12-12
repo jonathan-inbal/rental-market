@@ -5,10 +5,43 @@ import unittest
 import json
 import matplotlib.pyplot as plt
 import pandas as pd
-from rental_abm.plotting import plot_comparison, plot_quality_comparison, quality_history
+from rental_abm.plotting import plot_comparison, plot_quality_comparison, plot_surplus_comparison, quality_history
 
 
 class ComparisonColorTests(unittest.TestCase):
+    def test_surplus_stacks_use_common_months_and_equal_weight_per_run(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = []
+            for name, scenario, burn, last, consumer, producer in (
+                ("free1", "free_market", 0, 5, 10, 5),
+                ("free2", "free_market", 1, 4, 30, 15),
+                ("regulated", "stabilized", 2, 5, -20, 30),
+            ):
+                path = root / name
+                path.mkdir()
+                paths.append(path)
+                (path / "config_resolved.json").write_text(json.dumps({"run": {"report_burn_in_months": burn}}))
+                months = list(range(1, last + 1))
+                pd.DataFrame(dict(month=months, scenario=scenario)).to_csv(path / "monthly.csv", index=False)
+                ledger = pd.DataFrame(dict(month=months, consumer_surplus=consumer, producer_surplus=producer))
+                ledger.loc[~ledger.month.between(3, 4), "consumer_surplus"] = 1e7
+                ledger.assign(social_surplus=ledger.consumer_surplus + ledger.producer_surplus).to_csv(
+                    path / "monthly_surplus.csv", index=False)
+            with patch("rental_abm.plotting.save_figure") as save:
+                plot_surplus_comparison(paths, root / "plots")
+                fig = save.call_args.args[0]
+                self.addCleanup(plt.close, fig)
+                consumer_bars, producer_bars = fig.axes[0].containers
+                self.assertEqual([bar.get_height() for bar in consumer_bars], [40, -40])
+                self.assertEqual([bar.get_y() for bar in producer_bars], [40, 0])
+                self.assertEqual([bar.get_height() for bar in producer_bars], [20, 60])
+                self.assertEqual(fig.axes[0].collections[0].get_offsets()[:, 1].tolist(), [60, 20])
+            saved = pd.read_csv(root / "plots" / "surplus_comparison.csv")
+            self.assertEqual(saved.runs_with_surplus.tolist(), [2, 1])
+            self.assertTrue(saved.first_month.eq(3).all() and saved.last_month.eq(4).all())
+            self.assertEqual(saved.social_surplus.tolist(), [60, 20])
+
     def test_quality_panels_distinguish_policy_coverage_and_actual_unit_types(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -74,6 +107,11 @@ class ComparisonColorTests(unittest.TestCase):
                     avg_rent_overall=[1000,1050])).to_csv(run/'monthly.csv',index=False)
             with patch('rental_abm.plotting.finish',side_effect=finish):
                 plot_comparison(runs,root/'plots')
+            self.assertTrue((root / 'plots/surplus_comparison.png').read_bytes().startswith(b'\x89PNG'))
+            self.assertTrue((root / 'plots/surplus_comparison.pdf').read_bytes().startswith(b'%PDF'))
+            archived = pd.read_csv(root / 'plots/surplus_comparison.csv')
+            self.assertEqual(len(archived), len(runs))
+            self.assertTrue(archived.social_surplus.isna().all())
         lines=captured[0]
         self.assertEqual(len(lines),7)
         self.assertEqual(len({color for label,color,style in lines}),7)

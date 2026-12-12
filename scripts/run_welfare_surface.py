@@ -38,7 +38,7 @@ def main():
         return
     cfg = load_config(args.config)
     if cfg.run.initial_state_path:
-        parser.error("Use raw inputs so that information scores apply during opening matching")
+        parser.error("Use raw inputs to assign each arm's information scores before initialization")
     scores, rates = sorted(args.information_scores), sorted(args.immigration_rates)
     for levels in (scores, rates):
         if len(set(levels)) != len(levels) or len(levels) < 2 or not all(0 <= v <= 1 for v in levels):
@@ -73,7 +73,7 @@ def main():
                 opening = Simulation(condition).city
                 for j, rate in enumerate(rates):
                     jobs.append(pool.submit(run_condition, condition, opening, args.scenario, rate, score,
-                                            folder, f"cell_{i+1}_{j+1}", args.config.resolve()))
+                                            folder, f"cell_{i+1}_{j+1}", args.config.resolve(), share))
             for job in as_completed(jobs):
                 row = job.result()
                 rows.append(row)

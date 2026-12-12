@@ -69,6 +69,7 @@ def opening_outcomes(path, cfg):
     retirement = h.retirement_month.astype(float).fillna(np.inf)
     income_changes = pd.Series(1.,index=h.index)
     months_with_streams = {tid:ss for tid,ss in streams.items() if ss}
+    recipients = list(months_with_streams)
     resident_months = set(residents.index.get_level_values("month"))
     records = []
     for month,market in months.iterrows():
@@ -80,8 +81,10 @@ def opening_outcomes(path, cfg):
                     income_changes.loc[change["tenant_id"]] *= change["multiplier"]
         frame = pd.DataFrame(index=h.index)
         frame["y"] = h.income * market.income_price_index * income_changes * np.where(retirement<=month,h.retirement_ratio,1.)
-        for tid,ss in months_with_streams.items():
-            frame.loc[tid,"y"] += sum(s["monthly_amount"] for s in ss if s["start_month"]<=month<s["end_month"])
+        if recipients:
+            payments = [sum(s["monthly_amount"] for s in ss if s["start_month"]<=month<s["end_month"])
+                        for ss in months_with_streams.values()]
+            frame.loc[recipients,"y"] += payments
         frame["r"] = market.suburbs_rent
         frame["b"],frame["d"] = b,d
         minutes = pd.Series(np.where((retirement<=month) | h.work_neighborhood_id.isna(),0.,commute),index=h.index)
@@ -120,13 +123,16 @@ def opening_outcomes(path, cfg):
     return pd.concat(records,ignore_index=True)
 
 
-def paired_income_gain(outcomes, reference):
+def paired_income_gain(outcomes, reference, *, after_month=None):
     """Dollars removable from this month's realized bundle at the other policy's utility."""
     keys = ["month","tenant_id"]
     left = outcomes.set_index(keys).sort_index()
     right = reference.set_index(keys).sort_index()
     if not left.index.equals(right.index):
         raise ValueError("Fixed-cohort comparison requires identical opening households and survival")
+    if after_month is not None:
+        keep = left.index.get_level_values("month") > after_month
+        left, right = left.loc[keep], right.loc[keep]
     observed = ~(left.hardship.astype(bool) | right.hardship.astype(bool))
     a = left[observed]
     goal = right.loc[observed,"u"].to_numpy()
@@ -189,7 +195,8 @@ def save_matched_accounts(paths, folder, *, reference_name="free_market"):
     for path in paths:
         c = settings[path]
         outcomes = reference if path==base else opening_outcomes(path,c)
-        monthly = paired_income_gain(outcomes,reference).reindex(prices.index)
+        burn = burn_in_for_run(path)
+        monthly = paired_income_gain(outcomes,reference,after_month=burn).reindex(prices.index)
         for field in ["valued_households","policy_hardship_months","reference_hardship_months","unvalued_households"]:
             monthly[field] = monthly[field].fillna(0).astype(int)
         w = pd.read_csv(path/"monthly_surplus.csv").set_index("month")
@@ -198,7 +205,7 @@ def save_matched_accounts(paths, folder, *, reference_name="free_market"):
         monthly["common_price_social_surplus"] = monthly.common_price_consumer_surplus + w.producer_surplus
         monthly["common_suburban_rent"] = prices
         monthly["policy"],monthly["reference"],monthly["seed"] = c["run"]["scenario"],reference_name,c["run"]["seed"]
-        results.append(monthly.loc[monthly.index > burn_in_for_run(path)])
+        results.append(monthly.loc[monthly.index > burn])
     pd.concat(results).to_csv(Path(folder)/"matched_monthly_accounts.csv")
 
 

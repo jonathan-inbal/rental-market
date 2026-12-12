@@ -94,8 +94,8 @@ def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
         residents["consumer_surplus_with_affordable_suburbs"] = residents.consumer_surplus.where(affordable, 0.)
         tenant_amounts.extend(["unaffordable_suburbs_months", "consumer_surplus_with_affordable_suburbs"])
     owner_amounts = ["gross_rental_income", "operating_costs", "renovation_costs", "turnover_costs", "buyout_payments"]
-    if "rent_assessment" in pd.read_csv(run_dir / "landlords.csv", nrows=0).columns:
-        owner_amounts.append("rent_assessment")
+    columns = pd.read_csv(run_dir / "landlords.csv", nrows=0).columns
+    owner_amounts.extend(name for name in ("rent_assessment","withdrawn_costs") if name in columns)
     owners = pd.read_csv(run_dir / "landlords.csv", usecols=["month", "landlord_id", *owner_amounts],
                          dtype={"landlord_id": str})
     owners["producer_surplus"] = owners.gross_rental_income - owners.renovation_costs - owners.buyout_payments
@@ -137,7 +137,7 @@ def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
     monthly[profit_columns] = owners.groupby("month")[profit_columns].sum().reindex(months, fill_value=0)
     monthly[owner_amounts] = owners.groupby("month")[owner_amounts].sum().reindex(months, fill_value=0)
     if "rent_assessment" in owners:
-        monthly["fixed_upkeep"] = monthly.operating_costs - monthly.rent_assessment
+        monthly["fixed_upkeep"] = monthly.operating_costs - monthly.rent_assessment - monthly.get("withdrawn_costs", 0.)
     if "arrival_month" in accounts:
         for name, mask in (("opening_residents", accounts.arrival_month.eq(0)), ("entrants", accounts.arrival_month.gt(0))):
             group = accounts[mask].groupby("month")

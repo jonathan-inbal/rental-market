@@ -64,9 +64,9 @@ class MarketSupportedWithdrawalTests(unittest.TestCase):
 
     def test_new_defaults_are_saved_and_legacy_archives_keep_their_assumptions(self):
         cfg=load_config(DEFAULT_CONFIG_PATH)
-        self.assertEqual(cfg.pricing.vacancy_discount_rate,.02)
-        self.assertEqual(cfg.pricing.withdrawal_rule,'vacancy_duration')
-        self.assertEqual((cfg.pricing.vacancy_floor_multiple, cfg.pricing.vacancy_deadline_months), (1.2, 24))
+        self.assertEqual(cfg.pricing.markdown_milestones, ((6, .10), (12, .05)))
+        self.assertEqual(cfg.pricing.withdrawal_rule,'vacancy_wait_review')
+        self.assertEqual((cfg.pricing.vacancy_floor_multiple, cfg.pricing.vacancy_deadline_months), (1.2, 12))
         with TemporaryDirectory() as temporary:
             saved=Simulation(config(months=1)).run(output_dir=temporary)
             p=saved/'config_resolved.json';raw=json.loads(p.read_text());raw['pricing'].pop('withdrawal_rule')

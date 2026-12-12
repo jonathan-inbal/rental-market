@@ -1,15 +1,8 @@
 # Tenant search and neighborhood attachment diagnostic
 
+This page records a historical experiment. The current comparison uses the [standard run command](../../README.md#install-and-run).
+
 This diagnostic uses the free-market 900-unit listing-price pilot (seed 95843, 7% annual potential immigration). It samples 24 notice months from 241 through 356 in five-month steps, covering each of the twelve renewal-month phases twice. It restores the nearest earlier checkpoint, advances the historical expiry-only rule to the preceding month, and verifies the identity, apartment and rent of every incumbent against the saved rent roll. Each date starts a separate two-month experiment with the production notice-and-expiry timing. Incumbents already due on the first date use the production fallback for an outstanding lease with no stored offer. The observations cover short-run decisions in a mature city with that inherited history.
-
-## Reproduction
-
-From the project root, supply the local pilot directory produced by the listing-price experiment. The first command writes a new timestamped folder under `save`; pass that folder to the second command.
-
-```sh
-OPENBLAS_NUM_THREADS=1 PYTHONHASHSEED=0 .venv/bin/python analysis/tenant_search/diagnose.py save/listing_price_pilot_20261207T020154_431177Z --workers 4
-.venv/bin/python analysis/tenant_search/summarize.py SAVE_DIRECTORY
-```
 
 ## Waiting and recall
 

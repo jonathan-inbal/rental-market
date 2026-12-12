@@ -6,7 +6,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
-from .report_window import burn_in_for_run, reported_months
+from .report_window import burn_in_for_run, reported_months, window_surplus
 from .demographics import AGE_BANDS, GROUPS, age_band
 from .config import BUYOUT_RESET_SCENARIOS, FIXED_POLICY_SHARES
 
@@ -126,8 +126,7 @@ def plot_run(run_dir):
     if {"resident_count", "immigration_candidates", "immigrant_entries"}.issubset(frame.columns):
         plot_population(frame, run_dir)
     plot_neighborhoods(run_dir)
-    plot_neighborhood_composition(run_dir)
-    plot_neighborhood_composition(run_dir, dimension="age")
+    plot_neighborhood_compositions(run_dir)
     plot_commute_map(run_dir)
     plot_resident_income(frame, run_dir)
     plot_quality_history(frame, run_dir)
@@ -184,7 +183,7 @@ def plot_population(frame, run_dir):
     if "priced_out_exits" in frame:
         line(axes[1], frame.month, frame.priced_out_exits, "Priced out", "#BC4A3C")
     line(axes[2], frame.month, frame.gross_rental_income, "Rental receipts", "#277DA8")
-    line(axes[2], frame.month, frame.operating_costs, "Maintenance paid", "#D18028")
+    line(axes[2], frame.month, frame.operating_costs, "Operating costs paid", "#D18028")
     return finish(fig, axes, Path(run_dir) / "plots" / "population")
 
 
@@ -230,7 +229,80 @@ def plot_suburbs(frame,run_dir):
     return finish(fig,axes,Path(run_dir)/"plots"/"suburbs")
 
 
-def plot_comparison(run_dirs, output_dir):
+def plot_surplus_comparison(run_dirs, output_dir, *, window=None):
+    """Stack consumer and producer surplus over identical settlement months for every policy."""
+    fields = ["consumer_surplus", "producer_surplus", "social_surplus"]
+    runs = []
+    for path in map(Path, run_dirs):
+        history = pd.read_csv(path / "monthly.csv", usecols=["month", "scenario"])
+        scenario = history.scenario.iat[0]
+        runs.append((path, scenario, quality_policy_label(scenario, path, compact=True),
+                     burn_in_for_run(path) + 1, int(history.month.max())))
+    first = max(start for _, _, _, start, _ in runs)
+    last = min(end for _, _, _, _, end in runs)
+    if window is not None:
+        first, last = max(first, window[0]), min(last, window[1])
+
+    rows = []
+    for path, scenario, label, _, _ in runs:
+        totals = dict.fromkeys(fields, float("nan"))
+        ledger = path / "monthly_surplus.csv"
+        if first <= last and ledger.is_file() and set(fields).issubset(pd.read_csv(ledger, nrows=0)):
+            totals = window_surplus(path, first, last)
+        rows.append(dict(scenario=scenario, policy_label=label, **totals))
+    grouped = pd.DataFrame(rows).groupby(["scenario", "policy_label"], sort=False)
+    table = grouped[fields].mean().assign(runs=grouped.size(), runs_with_surplus=grouped.consumer_surplus.count(),
+                                          first_month=first if first <= last else None,
+                                          last_month=last if first <= last else None).reset_index()
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    table.to_csv(output_dir / "surplus_comparison.csv", index=False)
+
+    largest = table[fields].abs().max().max()
+    scale, units = (1, "$")
+    if largest >= 1e6:
+        scale, units = 1e6, "$ millions"
+    elif largest >= 1e3:
+        scale, units = 1e3, "$ thousands"
+    fig, ax = plt.subplots(figsize=(max(8, 2.2 * len(table)), 5.8))
+    fig.subplots_adjust(left=.10, right=.97, top=.75, bottom=.17)
+    fig.text(.10, .92, "Consumer and producer surplus by policy", fontsize=18, weight="bold", color="#243449")
+    period = f"Months {first}–{last} · Cumulative surplus" if first <= last else "No shared months after the settling period"
+    if table.runs.gt(1).any():
+        period += " · Equal-weight mean of run totals"
+    fig.text(.10, .86, period, fontsize=11, color="#465668")
+    observed = table.loc[table.runs_with_surplus.gt(0)]
+    consumer, producer, social = (observed[f] / scale for f in fields)
+    ax.bar(observed.index, consumer, width=.58, color="#326B92", label="Consumer surplus")
+    # Opposite-signed components extend on either side of zero. The diamond always marks their sum.
+    ax.bar(observed.index, producer, width=.58, bottom=consumer.where(consumer * producer >= 0, 0),
+           color="#E69F47", label="Producer surplus")
+    ax.scatter(observed.index, social, marker="D", s=28, color="#243449", zorder=3, label="Total social surplus")
+    for index, total in social.items():
+        ax.annotate(f"{total:,.1f}", (index, total), xytext=(0, 7 if total >= 0 else -7),
+                    textcoords="offset points", ha="center", va="bottom" if total >= 0 else "top", fontsize=9,
+                    bbox=dict(facecolor="white", edgecolor="none", alpha=.85, pad=1))
+    labels = []
+    for row in table.itertuples():
+        label = row.policy_label.replace(", ", ",\n", 1)
+        if not row.runs_with_surplus:
+            label += "\nNo data"
+        elif row.runs_with_surplus < row.runs:
+            label += f"\n{row.runs_with_surplus} of {row.runs} runs"
+        labels.append(label)
+    ax.set_xticks(table.index, labels)
+    ax.set_xlim(-.6, len(table) - .4)
+    ax.set_ylabel(f"Cumulative surplus ({units})")
+    ax.axhline(0, color="#627383", linewidth=.8)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", alpha=.23)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.margins(y=.13)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), ncol=3, frameon=False, borderaxespad=0)
+    return save_figure(fig, output_dir / "surplus_comparison")
+
+
+def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
     columns = ["market_rent", "avg_rent_stabilized", "avg_rent_unregulated", "avg_rent_overall"]
     run_dirs = list(run_dirs)
     frames = [reported_months(p) for p in run_dirs]
@@ -257,6 +329,7 @@ def plot_comparison(run_dirs, output_dir):
         line(axes[1], df.month, df.avg_rent_unregulated, label + ": unregulated", UNIT_TYPE_COLORS.get((scenario,"unregulated"),color), "--")
         line(axes[2], df.month, df.avg_rent_overall, label, color)
     output = finish(fig, axes, output_dir / "rents_comparison", external_legend=True)
+    plot_surplus_comparison(run_dirs, output_dir, window=surplus_window)
     quality_frames = [quality_history(frame, Path(path)) for path, frame in zip(run_dirs, frames)]
     plot_quality_comparison(quality_frames, output_dir)
     if not {"resident_count", "new_lease_count", "withdrawn_count"}.issubset(data.columns):
@@ -393,59 +466,68 @@ def frame_grid(ax, positions):
         spine.set_visible(False)
 
 
-def plot_neighborhood_composition(run_dir, output_dir=None, *, dimension="group"):
-    """Render starting/final composition pies in the same neighborhood squares.
-
-    An optional destination allows read-only use of archived simulation data.
-    Every chart has a companion CSV containing its exact counts and shares.
-    """
-    from matplotlib.patches import Circle, Patch, Rectangle
-
+def plot_neighborhood_compositions(run_dir, output_dir=None, *, dimensions=("group", "age")):
+    """Read the first and last reported resident rosters once for both maps."""
     run_dir = Path(run_dir)
-    if burn_in_for_run(run_dir) == 0:
+    burn = burn_in_for_run(run_dir)
+    if burn == 0:
         paths = [run_dir / "initial_state.json", run_dir / "final_state.json"]
         if not all(p.is_file() for p in paths):
-            return None
+            return {}
         states = [json.loads(p.read_text()) for p in paths]
         months = [state.get("month", 0) for state in states]
-        panels = [neighborhood_composition(state, dimension) for state in states]
+        panels = {d: [neighborhood_composition(state, d) for state in states] for d in dimensions}
     else:
         history = run_dir / "neighborhoods.csv"
         if not history.exists():
-            return None
+            return {}
         neighborhoods = pd.read_csv(history)
-        eligible = neighborhoods.loc[neighborhoods.month.gt(burn_in_for_run(run_dir))]
+        eligible = neighborhoods.loc[neighborhoods.month.gt(burn)]
         if eligible.empty:
-            return None
+            return {}
         months = (eligible.month.min(), eligible.month.max())
         tenants_path, units_path = run_dir/"tenants.csv", run_dir/"apartments.csv"
         if not tenants_path.is_file() or not units_path.is_file():
-            return None
-        category = "demographic_group" if dimension == "group" else "age_band"
+            return {}
+        categories = {d: "demographic_group" if d == "group" else "age_band" for d in dimensions}
         def snapshots(path, columns):
             chunks = pd.read_csv(path, usecols=lambda col: col in columns, chunksize=100000, dtype={"apartment_id": str})
             return pd.concat([chunk.loc[chunk.month.isin(months)] for chunk in chunks], ignore_index=True)
-        residents = snapshots(tenants_path, ["month", "apartment_id", "status", category])
-        if category not in residents:
-            residents[category] = "Unspecified"
+        residents = snapshots(tenants_path, ["month", "apartment_id", "status", *categories.values()])
         units = snapshots(units_path, ["month", "apartment_id", "neighborhood_id"])
         residents = residents.loc[residents.status.eq("resident")].merge(units, on=["month", "apartment_id"], validate="one_to_one")
-        categories = GROUPS if dimension == "group" else AGE_BANDS
-        residents[category] = residents[category].where(residents[category].isin(categories), "Unspecified")
-        counts = residents.groupby(["month", "neighborhood_id", category]).size()
-        panels = []
-        for month in months:
-            panel = []
-            for n in eligible.loc[eligible.month.eq(month)].itertuples():
-                row = dict(neighborhood_id=n.neighborhood_id, grid_x=getattr(n, "grid_x", None), grid_y=getattr(n, "grid_y", None))
-                tally = {g: int(counts.get((month, n.neighborhood_id, g), 0)) for g in (*categories, "Unspecified")}
-                total = sum(tally.values())
-                row["resident_count"] = total
-                for g, count in tally.items():
-                    row[f"{dimension}_{g}_count"] = count
-                    row[f"{dimension}_{g}_share"] = count / total if total else None
-                panel.append(row)
-            panels.append(panel)
+        panels = {d: _composition_from_history(eligible, months, residents, d, col) for d, col in categories.items()}
+    return {d: _draw_neighborhood_composition(run_dir, output_dir, d, months, panels[d]) for d in dimensions}
+
+
+def _composition_from_history(eligible, months, residents, dimension, category):
+    groups = GROUPS if dimension == "group" else AGE_BANDS
+    labels = residents[category].where(residents[category].isin(groups), "Unspecified") if category in residents else "Unspecified"
+    counts = residents.assign(category=labels).groupby(["month", "neighborhood_id", "category"]).size()
+    panels = []
+    for month in months:
+        panel = []
+        for n in eligible.loc[eligible.month.eq(month)].itertuples():
+            row = dict(neighborhood_id=n.neighborhood_id, grid_x=getattr(n, "grid_x", None), grid_y=getattr(n, "grid_y", None))
+            tally = {g: int(counts.get((month, n.neighborhood_id, g), 0)) for g in (*groups, "Unspecified")}
+            total = sum(tally.values())
+            row["resident_count"] = total
+            for g, count in tally.items():
+                row[f"{dimension}_{g}_count"] = count
+                row[f"{dimension}_{g}_share"] = count / total if total else None
+            panel.append(row)
+        panels.append(panel)
+    return panels
+
+
+def plot_neighborhood_composition(run_dir, output_dir=None, *, dimension="group"):
+    """Render a single map and its underlying counts, also for read-only archives."""
+    return plot_neighborhood_compositions(run_dir, output_dir, dimensions=(dimension,)).get(dimension)
+
+
+def _draw_neighborhood_composition(run_dir, output_dir, dimension, months, panels):
+    from matplotlib.patches import Circle, Patch, Rectangle
+
     if not any(panels):
         return None
     geography = {}

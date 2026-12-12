@@ -4,13 +4,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from common import ROOT, config, Simulation
-from rental_abm.config import load_config, load_saved_config, DEFAULT_CONFIG_PATH
+from rental_abm.config import load_config, load_saved_config
 from rental_abm.initialization import load_city
 
 
 class InitialReconsiderationTests(unittest.TestCase):
     def test_reconsideration_finishes_city_choices_at_base_scores_without_more_discounts(self):
-        cfg=load_config(DEFAULT_CONFIG_PATH)
+        # This opt-in clearing experiment uses the earlier 540-household input.
+        cfg=load_config(ROOT/"configs/city_900_units_540_households_360_months.toml")
         self.assertTrue(cfg.run.initial_matching_reconsideration)
         self.assertTrue(cfg.run.comparison_shared_initialization)
         cfg=replace(cfg,run=replace(cfg.run,initial_population_mode="fixed"))
@@ -34,7 +35,10 @@ class InitialReconsiderationTests(unittest.TestCase):
         rounds=[e for e in after.city.initialization_events if e['event']=='initial_reconsideration_round']
         self.assertGreater(rounds[0]['moves'],0)
         self.assertEqual(rounds[-1]['moves'],0)
-        self.assertLess(sum(l.rent for l in after.city.leases.values()),sum(l.rent for l in before.city.leases.values()))
+        # All opening quotes in this input are twice the $450 middle-band fixed upkeep.
+        # Reconsideration can improve the quality match at identical rent.
+        self.assertEqual({l.rent for l in before.city.leases.values()}, {900.})
+        self.assertEqual({l.rent for l in after.city.leases.values()}, {900.})
         self.assertEqual(len(after.city.initial_market_rents),540)
         # This repair must not silently alter tastes to eliminate migration.
         self.assertGreater(after.initialization_diagnostics()['suburbs_preferred_count'],0)

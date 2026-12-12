@@ -82,18 +82,19 @@ class ActivePopulationAndReentryTests(unittest.TestCase):
         self.assertEqual(row['immigrant_rejections'],1)
         self.assertNotIn('outside_count',row)
 
-    def test_withdrawn_unit_pays_nothing_and_reenters_only_above_inflated_cost(self):
+    def test_withdrawn_unit_pays_carrying_cost_and_reenters_only_above_inflated_cost(self):
         s=Simulation(config('free_market'))
         a=s.city.apartments['A6']
         a.withdrawn=True
         a.operating_cost=260
         s.city.month=s.transactions.withdrawal_reentry_month(a)
         row=monthly_metrics(s.city,s.policy,s.config.run.scenario,[],{})
-        self.assertEqual(row['operating_costs'],1250)
+        self.assertEqual(row['operating_costs'],1250+s.config.economy.withdrawn_monthly_cost)
         before=balance(s.city)
         s._settle()
         self.assertAlmostEqual(balance(s.city)-before,row['operating_profit'])
-        self.assertFalse(any(e['event']=='operating_cost_paid' and e['apartment_id']=='A6' for e in s.events))
+        bills = [e for e in s.events if e['event']=='operating_cost_paid' and e['apartment_id']=='A6']
+        self.assertEqual([(e['amount'], e['cost_type']) for e in bills], [(100., 'withdrawn')])
         s._reactivate_withdrawn({'N1':1000,'N2':200})  # quality=1.3 -> estimate=260: equality stays off market
         self.assertTrue(a.withdrawn)
         s._reactivate_withdrawn({'N1':1000,'N2':201})

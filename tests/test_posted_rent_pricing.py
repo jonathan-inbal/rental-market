@@ -25,7 +25,7 @@ class PostedRentPricingTests(unittest.TestCase):
             pricing = load_config(path).pricing
             self.assertEqual((pricing.comparable_evidence, pricing.lookback_months,
                               pricing.comparable_markup, pricing.renewal_discount),
-                             ("transactions_and_inventory", 24, 0., 0.), path.name)
+                             ("transactions_and_inventory", 24, 0., .05), path.name)
         with tempfile.TemporaryDirectory() as tmp:
             raw = settings().as_dict()
             raw["pricing"].pop("comparable_evidence")

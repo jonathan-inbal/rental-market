@@ -6,7 +6,7 @@ python scripts/run_joint_calibration.py
 
 The command runs the shared simulation and writes a timestamped folder under
 `save/`. Defaults are 900 opening rentals, one reserve per opening rental,
-540 opening households, 7% annual potential immigration, 50% information for
+720 opening households, 7% annual potential immigration, 50% information for
 both roles, 360 months, and a reporting window from month 240 through month 360
 inclusive. The immigration and information settings are experiment parameters.
 Each run saves its resolved configuration, source snapshot, full histories and
@@ -16,8 +16,8 @@ standard plots. The experiment also writes a summary figure in PNG and PDF.
 
 Fit the 50%-stabilized, perpetual-cap, no-buyout scenario. Both the coverage
 and the cap are stylized policy choices. The default four candidates cross
-spending coefficients 1.5 and 2.0 with monthly vacancy markdowns of 2% and
-4%. The training seeds are 123 and 124. Select the candidate with the lowest
+spending coefficients 1.5 and 2.0 with first vacancy markdowns of 2% and
+4%. Under the current schedule this grid varies the six-month cut and keeps the twelve-month cut at 5%. The training seeds are 123 and 124. Select the candidate with the lowest
 mean loss across the two training replications. Break ties by spending
 coefficient and then markdown. Freeze the candidate for validation on seeds
 125 and 126. Each seed gets a different physical city generated from the
@@ -69,11 +69,7 @@ permission differs in the last pair.
   income-equivalent gain relative to free market. Hardship is a household-month
   count. Cohort gains enter as a separate comparison and are never added to
   citywide surplus. Window sums include only valued cohort months.
-- The resource sensitivity subtracts fixed upkeep, turnover costs and forgone
-  alternative-use value from the published housing surplus. The alternative
-  value accrues in each month a reserve unit is on the rental market or under
-  renovation, indexed from opening dollars. Withdrawal permits the alternative
-  use to resume. The 15% assessment is treated as a transfer in this sensitivity.
+- The resource sensitivity deducts fixed upkeep, withdrawn-unit carrying costs, turnover charges and any recorded forgone alternative-use value from headline housing surplus. It treats the rent-based assessment as a transfer. The calculation reads `reserve_value` on active and renovating units. Original and reserve units under the current reservation-profit rule have no such recorded value, so this deduction is zero in the standard city. Their required profit enters the participation decision only. Older alternative-use-value runs can have a positive deduction. [Resource calculation](../src/rental_abm/joint_calibration.py) · [Reserve initialization](../src/rental_abm/reserve.py)
 - `buyout_effect_by_seed.csv` gives buyouts-enabled minus buyouts-disabled
   differences at equal 100% coverage and vacancy rules. For this pair the
   common price and cohort reference come from the no-buyout reset arm. Its
@@ -84,13 +80,13 @@ permission differs in the last pair.
 
 ## Landlord evidence
 
-The current shared forecast has a dedicated 36-month profit backtest and per-run error report. In new comparison diagnostics `posted_estimate` is the visible comparable ask and `production_reference` is the owner’s reference rent. The freely priced move-in benchmark below serves a separate diagnostic purpose. [Profit forecast and archived validation](landlord-profit.md)
+Separate reports score the historical fixed 36-month forecast and each new run’s actual per-offer horizons. In new comparison diagnostics `posted_estimate` is the visible comparable ask and `production_reference` is the owner’s reference rent. The freely priced move-in benchmark below serves a separate diagnostic purpose. [Profit forecast and archived validation](landlord-profit.md)
 
 
 `forecast_evidence.csv` reports a retrospective comparison for each validation
 run. Each neighborhood and month gets equal weight when the script measures
 coverage for a reference unit of quality 5. It counts distinct new market-priced
-move-ins during the prior configured lookback (six completed months by default),
+move-ins during the prior configured lookback (24 completed months in the base city),
 keeping each unit's latest eligible lease. Rent-capped signings and incumbent
 renewals reflect different constraints. Given N prior distinct units, K within
 one quality point and a score exposing n of N, the probability of no visible

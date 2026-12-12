@@ -1,4 +1,4 @@
-"""Compare policies using matched seeds and identical initial/exogenous inputs."""
+"""Run the five-policy comparison. Model parameter overrides keep the five policies."""
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -6,7 +6,8 @@ import argparse
 import json
 import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from cProfile import Profile
 from dataclasses import replace
 from datetime import datetime, timezone
 from copy import deepcopy
@@ -14,13 +15,14 @@ from multiprocessing import get_context
 from time import perf_counter
 from rental_abm.reporting import comparison_row
 import pandas as pd
-from rental_abm.config import (load_config, ALL_SCENARIOS, SCENARIOS, DEFAULT_CONFIG_PATH, SWEEP_STABILIZED_SHARES,
+from rental_abm.config import (load_config, ALL_SCENARIOS, DEFAULT_CONFIG_PATH, SWEEP_STABILIZED_SHARES,
                                FOUR_POLICY_SHARES, FIXED_POLICY_SHARES, MATCHED_BUYOUT_SCENARIOS, STANDARD_TEST_SHARES)
 from rental_abm import __version__
 from rental_abm.simulation import Simulation
 from rental_abm.vacancy_beliefs import RULES as VACANCY_BELIEF_RULES
 from rental_abm.storage import create_output_directory, write_json
 from rental_abm.initialization import apply_stabilization_to_opening_city
+from rental_abm.information import fixed_information_scores
 from rental_abm.policy_comparison import save_matched_accounts, save_paired_intervals
 
 
@@ -47,24 +49,30 @@ def worker_thread_defaults():
             del os.environ[name]
 
 
-def run_policy(config, opening, share, source_config, experiment):
+def run_policy(config, opening, share, source_config, experiment, *, profile_workers=False):
     if share is not None:
         config = replace(config,run=replace(config.run,initial_stabilized_share=share))
         apply_stabilization_to_opening_city(opening,share,config.run.seed)
     started = perf_counter()
-    path = Simulation(config,city=opening).run(source_config=source_config,output_dir=experiment)
-    return path,perf_counter()-started
+    with (Profile() if profile_workers else nullcontext()) as profiler:
+        path = Simulation(config,city=opening).run(source_config=source_config,output_dir=experiment)
+    elapsed = perf_counter()-started
+    if profiler is not None:
+        profiler.dump_stats(path / "performance.pstats")
+    return path,elapsed
 
 
-def run_policy_batch(configs, initial, shares, source_config, experiment, workers):
+def run_policy_batch(configs, initial, shares, source_config, experiment, workers, *, profile_workers=False):
     if workers == 1:
         for cfg in configs:
-            yield run_policy(cfg,deepcopy(initial),shares.get(cfg.run.scenario),source_config,experiment)
+            yield run_policy(cfg,deepcopy(initial),shares.get(cfg.run.scenario),source_config,experiment,
+                             profile_workers=profile_workers)
         return
     # Each child receives a private, serialized copy of the same opening city.
     with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
         with worker_thread_defaults():
-            futures = [pool.submit(run_policy,cfg,initial,shares.get(cfg.run.scenario),source_config,experiment)
+            futures = [pool.submit(run_policy,cfg,initial,shares.get(cfg.run.scenario),source_config,experiment,
+                                   profile_workers=profile_workers)
                        for cfg in configs]
         failed = []
         for future in as_completed(futures):
@@ -82,21 +90,25 @@ STANDARD_TEST_ARGS = ("--immigration-rate", "0.07", "--months", "360",
 
 
 def parse_experiment_args(argv):
-    execution = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    execution.add_argument("--standard-test", action="store_true",
-                           help="Use the default matched 5-policy, 900-unit, 7%%, 360-month experiment")
-    execution.add_argument("--workers", type=int,
-                           help="Maximum concurrent policies per seed (default one per policy up to the available CPUs)")
-    execution.add_argument("--save-dir", type=Path, help="Parent directory for a new timestamped experiment and its timestamped runs")
-    execution.add_argument("--plot", action="store_true", help="Accepted for compatibility; graphs are always generated")
-    parser = argparse.ArgumentParser(description=__doc__, parents=[execution])
-    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--workers", type=int,
+                        help="Maximum concurrent policies per seed (default one per policy up to the available CPUs)")
+    parser.add_argument("--save-dir", type=Path, help="Parent directory for a new timestamped experiment and its timestamped runs")
+    parser.add_argument("--plot", action="store_true", help="Accepted for compatibility; graphs are always generated")
+    parser.add_argument("--dry-run", action="store_true", help="Print the policies and settings, then exit before initialization")
+    parser.add_argument("--profile-workers", action="store_true",
+                        help="Save function call counts and timings to performance.pstats in each policy folder")
+    parser.add_argument("--config", type=Path, help="Use this city TOML for model settings, including the rate, duration and seed")
     parser.add_argument("--data-dir", type=Path, help="Opening city input CSV directory (overrides TOML)")
     parser.add_argument("--replications", type=int, default=1)
-    parser.add_argument("--scenarios", nargs="+", choices=ALL_SCENARIOS)
+    parser.add_argument("--scenarios", nargs="+", choices=ALL_SCENARIOS,
+                        help="Choose a custom list of policies. Without a preset, configurable coverage comes from the TOML")
     coverage = parser.add_mutually_exclusive_group()
-    coverage.add_argument("--matched-buyouts", action="store_true", help="Add an equal-coverage vacancy-reset control")
-    coverage.add_argument("--sweep-coverage", action="store_true", help="Apply the three-policy sweep's 0/50/100 percent stabilization shares to the shared opening city")
+    coverage.add_argument("--standard-test", action="store_true",
+                          help="Explicitly apply the standard comparison defaults of 7%%, 360 months, seed 73129 and adaptive vacancy beliefs")
+    coverage.add_argument("--matched-buyouts", action="store_true",
+                          help="Select the comparison with equal-coverage vacancy resets with and without buyouts")
+    coverage.add_argument("--sweep-coverage", action="store_true", help="Select the historical three-policy comparison with 0/50/100 percent stabilization")
     coverage.add_argument("--four-policies", action="store_true",
                           help="Compare the sweep's three policies plus 100 percent perpetual stabilization without buyouts")
     parser.add_argument("--matched-coverage", type=float, default=1.)
@@ -114,22 +126,27 @@ def parse_experiment_args(argv):
     parser.add_argument("--initial-stabilized-share", type=float, help="Fraction of units initially designated for stabilization (0.50 means 50%%)")
     parser.add_argument("--inflation-rate", type=float, help="Optional annual price-level change; the standard constant-dollar baseline uses zero")
     parser.add_argument("--immigration-rate", type=float, help="Annual arrivals / initial households; 0.005 means 0.5%%")
-    # Changing the output directory or worker count alone keeps the same experiment.
-    options, model_args = execution.parse_known_args(argv)
-    standard_test = options.standard_test or not model_args
-    args = parser.parse_args([*STANDARD_TEST_ARGS, *argv] if standard_test else argv)
-    # The historical sweep and --four-policies have their own published policy sets.
-    if args.four_policies:
+    args = parser.parse_args(argv)
+    # Only a policy selector changes the policy set. A supplied TOML provides
+    # its own numerical settings unless the standard overrides are requested.
+    standard_test = args.standard_test or not (
+        args.scenarios or args.four_policies or args.sweep_coverage or args.matched_buyouts
+    )
+    if standard_test:
+        shares = STANDARD_TEST_SHARES
+    elif args.four_policies:
         shares = FOUR_POLICY_SHARES
     elif args.sweep_coverage:
         shares = SWEEP_STABILIZED_SHARES
-    elif standard_test and not args.matched_buyouts:
-        shares = STANDARD_TEST_SHARES
     else:
         shares = {}
-    args.scenarios = args.scenarios or list(shares or (MATCHED_BUYOUT_SCENARIOS if args.matched_buyouts else SCENARIOS))
+    if standard_test and (args.config is None or args.standard_test):
+        args = parser.parse_args([*STANDARD_TEST_ARGS, *argv])
+    args.config = args.config or DEFAULT_CONFIG_PATH
+    if args.scenarios is None:
+        args.scenarios = list(MATCHED_BUYOUT_SCENARIOS if args.matched_buyouts else shares)
     if shares and (set(args.scenarios) - shares.keys() or args.initial_stabilized_share is not None):
-        parser.error("The selected policy preset supplies the stabilization share for each of its scenarios")
+        parser.error("The selected policy preset sets its own stabilization shares. Use --scenarios for custom coverage.")
     if args.initial_stabilized_share is not None:
         for scenario in args.scenarios:
             if scenario in FIXED_POLICY_SHARES and args.initial_stabilized_share != FIXED_POLICY_SHARES[scenario]:
@@ -138,30 +155,16 @@ def parse_experiment_args(argv):
     return parser, args, standard_test
 
 
-def main():
-    parser, args, standard_test = parse_experiment_args(sys.argv[1:])
-    if args.workers is not None and args.workers < 1:
-        parser.error("--workers must be positive")
-    workers = min(args.workers or available_cpus(), len(args.scenarios))
-    if args.four_policies and set(args.scenarios)!=FOUR_POLICY_SHARES.keys():
-        parser.error("--four-policies applies its four specified policy shares")
-    if args.matched_buyouts and not {"vacancy_reset","buyout_reset"} <= set(args.scenarios):
-        parser.error("matched buyouts requires the reset arms with and without buyouts")
-    if not 0 <= args.matched_coverage <= 1:
-        parser.error("matched coverage must be in [0,1]")
-    if args.replications < 1 or len(set(args.scenarios)) != len(args.scenarios):
-        parser.error("replications must be positive; scenarios must be unique")
+def comparison_config(parser, args):
+    """Resolve the same city and model overrides for a comparison or a policy sweep."""
     cfg = load_config(args.config)
     if args.data_dir:
         cfg = replace(cfg, run=replace(cfg.run, data_dir=str(args.data_dir.resolve())))
     cfg = replace(cfg, run=replace(cfg.run, **{k:getattr(args,k) for k in ("months","seed") if getattr(args,k) is not None}))
     if args.renovation_tenancy:
         cfg = replace(cfg,economy=replace(cfg.economy,renovation_tenancy=args.renovation_tenancy))
-    for role in ("tenant","landlord"):
-        value = getattr(args,role+"_information")
-        if value is not None:
-            cfg = replace(cfg,economy=replace(cfg.economy,**{role+"_information_"+k:v for k,v in
-                          (("rule","uniform"),("min",value),("max",value))}))
+    cfg = replace(cfg, economy=fixed_information_scores(cfg.economy, tenant=args.tenant_information,
+                                                       landlord=args.landlord_information))
     if args.initial_stabilized_share is not None:
         if cfg.run.initial_state_path:
             parser.error("--initial-stabilized-share cannot change a saved initial state")
@@ -181,6 +184,39 @@ def main():
     if args.vacancy_belief_rule:
         cfg = replace(cfg, pricing=replace(cfg.pricing, vacancy_belief_rule=args.vacancy_belief_rule))
     cfg.validate()
+    return cfg, shared_initialization
+
+
+def main():
+    parser, args, standard_test = parse_experiment_args(sys.argv[1:])
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be positive")
+    workers = min(args.workers or available_cpus(), len(args.scenarios))
+    if args.four_policies and set(args.scenarios)!=FOUR_POLICY_SHARES.keys():
+        parser.error("--four-policies applies its four specified policy shares")
+    if args.matched_buyouts and not {"vacancy_reset","buyout_reset"} <= set(args.scenarios):
+        parser.error("matched buyouts requires the reset arms with and without buyouts")
+    if not 0 <= args.matched_coverage <= 1:
+        parser.error("matched coverage must be in [0,1]")
+    if args.replications < 1 or len(set(args.scenarios)) != len(args.scenarios):
+        parser.error("replications must be positive; scenarios must be unique")
+    cfg, shared_initialization = comparison_config(parser, args)
+    shares = args.policy_shares
+    if args.matched_buyouts:
+        shares = {"free_market":0., "stabilized":cfg.run.initial_stabilized_share,
+                  "vacancy_reset":args.matched_coverage, "buyout_reset":args.matched_coverage, **FIXED_POLICY_SHARES}
+    seeds = str(cfg.run.seed) if args.replications == 1 else f"{cfg.run.seed} through {cfg.run.seed + args.replications - 1}"
+    print(f"{len(args.scenarios)} policies | {100 * cfg.economy.immigration_rate:g}% annual immigration | "
+          f"{cfg.run.months} months | seed {seeds} | {workers} workers")
+    for scenario in args.scenarios:
+        share = shares.get(scenario, FIXED_POLICY_SHARES.get(scenario, cfg.run.initial_stabilized_share))
+        if scenario == "free_market":
+            share = 0.
+        coverage = "as designated in the inputs" if share == "input" else f"{100 * share:g}%"
+        print(f"  {scenario} (initially stabilized: {coverage})")
+    sys.stdout.flush()
+    if args.dry_run:
+        return
     root = args.save_dir.resolve() if args.save_dir else Path(cfg.run.save_dir)
     if standard_test:
         timestamp = datetime.now().strftime("%Y-%m-%d--%H-%M-%S")
@@ -190,7 +226,7 @@ def main():
         name = "comparison_" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     experiment = create_output_directory(root, name)
     manifest = dict(comparison_preset="standard_test" if standard_test else None, matched_buyouts=args.matched_buyouts, matched_coverage=args.matched_coverage, status="running", replications=args.replications, scenarios=args.scenarios,
-                    base_seed=cfg.run.seed, workers=workers, runs=[], run_elapsed_seconds={},
+                    base_seed=cfg.run.seed, months=cfg.run.months, workers=workers, runs=[], run_elapsed_seconds={},
                     shared_initialization=shared_initialization,
                     initialization_scenario=cfg.run.scenario if shared_initialization else None,
                     package_version=__version__, source_config=str(args.config.resolve()),
@@ -201,10 +237,8 @@ def main():
                     inflation_rate=cfg.economy.inflation_rate,
                     stabilized_annual_cap=cfg.economy.inflation_rate if cfg.economy.stabilized_cap_mode == "inflation" else cfg.economy.annual_cap)
     manifest["report_burn_in_months"] = cfg.run.report_burn_in_months
-    shares = args.policy_shares
-    if args.matched_buyouts:
-        shares = {"free_market":0., "stabilized":cfg.run.initial_stabilized_share,
-                  "vacancy_reset":args.matched_coverage, "buyout_reset":args.matched_coverage, **FIXED_POLICY_SHARES}
+    if args.profile_workers:
+        manifest["worker_profile_file"] = "performance.pstats"
     if shares:
         manifest["stabilized_shares"] = {s:shares[s] for s in args.scenarios}
     write_json(experiment / "experiment.json", manifest)
@@ -224,7 +258,8 @@ def main():
                 print(f"Shared initialization: {len(initial.leases)} residents, seed {init_cfg.run.seed}", flush=True)
             configs = [replace(cfg,run=replace(cfg.run,scenario=s,seed=seed)) for s in args.scenarios]
             completed = {}
-            for path,elapsed in run_policy_batch(configs,initial,shares,args.config,experiment,workers):
+            for path,elapsed in run_policy_batch(configs,initial,shares,args.config,experiment,workers,
+                                                 profile_workers=args.profile_workers):
                 row = comparison_row(path,elapsed)
                 completed[row["scenario"]] = row
                 # Keep the output order stable even when workers finish in a different order.

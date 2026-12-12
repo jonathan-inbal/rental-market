@@ -69,6 +69,8 @@ class Landlord:
     work_neighborhood_id: str | None = None
     information_score: float | None = None
     vacancy_belief_weights: tuple[float, float, float] | None = None
+    observed_listing_matches: int = 0
+    observed_reserved_matches: int = 0
 
 
 @dataclass
@@ -137,6 +139,11 @@ class Apartment:
     def on_market(self):
         return self.state == "on_market"
 
+    def completed_vacant_months(self, month):
+        """Completed calendar months in this vacancy spell. Month zero is initialization."""
+        start = self.listing_start_month if self.listing_start_month is not None else self.last_listing_month
+        return 0 if start is None else max(0, month - max(1, start))
+
 
 @dataclass
 class Neighborhood:
@@ -171,6 +178,13 @@ class PostedRent:
     neighborhood_id: str
     rent: float
     quality: float
+    listing_start_month: int | None = None
+    lowest_rent: float | None = None  # When several public prices were posted in the same month.
+    matched: bool | None = None
+    agreed_rent: float | None = None
+    cap_bound: bool = False
+    at_cost_floor: bool | None = None  # Private to the owner. Older postings did not record the floor.
+
 
 
 @dataclass
@@ -184,6 +198,14 @@ class RentalRecord:
     regulated: bool
     listing_wait: int | None = None
     market_priced: bool | None = None
+
+
+@dataclass(frozen=True)
+class ExpiryOutcome:
+    month: int
+    apartment_id: str
+    regulated: bool
+    renewed: bool
 
 
 @dataclass
@@ -270,15 +292,31 @@ class City:
     reserve_apartments: dict[str, Apartment] = field(default_factory=dict)  # Never admitted to rental stock.
 
     renovation_notices: dict[str, RenovationNotice] = field(default_factory=dict)
+    expiry_history: list[ExpiryOutcome] = field(default_factory=list)
+
+    def __setstate__(self, state):
+        self.__dict__.update({"expiry_history": [], **state})
 
     def physical_units(self):
         return chain(self.apartments.values(), self.reserve_apartments.values())
 
     def post_listing(self, apartment, rent):
+        posts = self.posted_rents.setdefault(self.month, {})
+        previous = posts.get(apartment.id)
+        start = apartment.listing_start_month
+        if start is None and apartment.last_listing_month in (self.month-1, self.month):
+            prior = self.posted_rents.get(apartment.last_listing_month, {}).get(apartment.id)
+            if prior is not None:
+                start = prior.listing_start_month
+        if start is None:
+            start = self.month
+        low = rent
+        if previous is not None and previous.listing_start_month == start:
+            low = min(rent, previous.rent, previous.lowest_rent if previous.lowest_rent is not None else rent)
         apartment.asking_rent = rent
         apartment.last_listing_month = self.month
-        self.posted_rents.setdefault(self.month, {})[apartment.id] = PostedRent(
-            self.month, apartment.id, apartment.neighborhood_id, rent, apartment.quality)
+        posts[apartment.id] = PostedRent(self.month, apartment.id, apartment.neighborhood_id,
+                                         rent, apartment.quality, start, low if low < rent else None)
 
     def committed_tenants(self) -> set[str]:
         return {p.tenant_id for p in [*self.pending, *self.pending_moves]}
@@ -287,9 +325,16 @@ class City:
         return {p.destination_id for p in [*self.pending, *self.pending_moves]
                 if p.destination_id is not None}
 
-    def available(self) -> list[Apartment]:
+    def committed_unit_ids(self) -> set[str]:
+        """Both ends of a signed future move are unavailable for renovation."""
+        return {aid for move in chain(self.pending, self.pending_moves)
+                for aid in (move.source_id, move.destination_id) if aid is not None}
+
+    def available(self, candidates=None) -> list[Apartment]:
+        """Filter against live leases, holds and dates in the supplied stock order."""
         reserved = self.reserved_ids()
-        return [a for a in self.apartments.values() if a.id not in self.leases
+        units = self.apartments.values() if candidates is None else candidates
+        return [a for a in units if a.id not in self.leases
                 and a.on_market and a.id not in reserved and a.id not in self.renovation_notices and a.available_from <= self.month]
 
     def assert_invariants(self) -> None:

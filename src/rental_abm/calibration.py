@@ -59,6 +59,7 @@ def save_calibration(path):
     leases.loc[leases.month.gt(burn_in)].groupby(["month","regulated"]).agg(leases=("rent","size"),mean_rent=("rent","mean"),
         median_listing_wait=("listing_wait","median")).to_csv(path/"signed_rents_and_vacancy_duration.csv")
     renewal_keys = set()
+    renewed_units = set()
     projects = {}
     completed = []
     config_path = path/"config_resolved.json"
@@ -66,7 +67,8 @@ def save_calibration(path):
     shared = config.get("pricing",{}).get("opening_rent_rule") == "shared_profit"
     offers = []
     for line in event_lines(path/"events.jsonl"):
-        if shared and ('"opening_net_income_pv"' in line or '"expected_profit_pv"' in line):
+        if shared and ('"opening_net_income_pv"' in line or '"expected_profit_pv"' in line
+                       or '"renewal_if_accepted_profit_pv"' in line):
             event = json.loads(line)
             if event.get("effective_month", event["month"]) > 0:
                 offers.append(profit_offer(event))
@@ -77,6 +79,8 @@ def save_calibration(path):
         key = event.get("apartment_id")
         if event["event"] == "rent_review" and event.get("tenant_id"):
             renewal_keys.add((event["tenant_id"],event["month"]))
+            if event.get("occupied"):
+                renewed_units.add((event["month"],key))
         elif event["event"] == "renovation_valued":
             if key in projects:
                 completed.append(projects.pop(key))
@@ -103,4 +107,4 @@ def save_calibration(path):
 
     if shared:
         save_profit_scores(path,offers,config["pricing"]["opening_horizon_months"],
-                          config["economy"]["annual_discount_rate"],months.index.max())
+                          config["economy"]["annual_discount_rate"],months.index.max(),renewed_units=renewed_units)

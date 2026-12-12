@@ -1,5 +1,6 @@
 """Cash-funded renovation options using trailing neighborhood lease evidence."""
 from dataclasses import dataclass
+from typing import NamedTuple
 from statistics import median, mean
 from .decisions.pricing import NeighborhoodPricing
 from .decisions.valuation import annuity_factor
@@ -59,6 +60,11 @@ def wear_clock_origin(apartment):
     return apartment.last_degradation_month or -(apartment.initial_wear_age_months or 0)
 
 
+def worn_quality(quality, ticks, economy):
+    """The same physical loss applies in the city and in a decision-date forecast."""
+    return min(quality, max(economy.minimum_quality, quality - ticks * economy.degradation_quality_loss))
+
+
 @dataclass(frozen=True)
 class RenovationOption:
     gain: float
@@ -82,6 +88,9 @@ class RenovationOption:
     equivalent_monthly_gain: float | None = None
     construction_upkeep_pv: float = 0.
     reservation_profit_pv: float = 0.
+    comparison_alternative: str | None = None
+    baseline_outside_use_pv: float = 0.
+    project_outside_use_pv: float = 0.
 
 
 def full_renovation_cost(target, economy):
@@ -90,22 +99,41 @@ def full_renovation_cost(target, economy):
             + n*(n+1)/2*economy.full_renovation_increment_step)
 
 
-def project_menu(unit, economy, start, cash):
-    """Yield gain, upfront bill, duration, horizon and optional absolute target."""
+class Project(NamedTuple):
+    gain: float
+    cost: float
+    duration: int
+    horizon: int
+    full_target: int | None
+
+
+def possible_projects(unit, economy):
+    """Physical improvements only. Affordability and timing are separate decisions."""
     fixed = economy.renovation_cost_rule == "fixed"
-    if start >= renovation_eligible_month(unit, economy.renovation_cooldown_months):
-        costs = (economy.renovation_fixed_costs if fixed else
-                 [multiple * unit.last_rent for multiple in economy.renovation_rent_multipliers])
-        for gain, cost, duration in zip(economy.renovation_quality_gains, costs, economy.renovation_durations, strict=True):
-            if cost <= cash and (economy.maximum_quality is None or unit.quality + gain <= economy.maximum_quality):
-                yield gain, cost, duration, economy.renovation_horizon_months, None
-    if fixed and cash >= economy.full_renovation_base_cost:
+    costs = (economy.renovation_fixed_costs if fixed else
+             [multiple * unit.last_rent for multiple in economy.renovation_rent_multipliers])
+    for gain, cost, duration in zip(economy.renovation_quality_gains, costs, economy.renovation_durations, strict=True):
+        if economy.maximum_quality is None or unit.quality + gain <= economy.maximum_quality:
+            yield Project(gain, cost, duration, economy.renovation_horizon_months, None)
+    if fixed:
         for target in range(economy.full_renovation_min_quality, economy.full_renovation_max_quality + 1):
             if target <= unit.quality or (economy.maximum_quality is not None and target > economy.maximum_quality):
                 continue
             cost = full_renovation_cost(target, economy)
-            if cost <= cash:
-                yield target-unit.quality, cost, economy.full_renovation_duration, economy.full_renovation_horizon_months, target
+            yield Project(target-unit.quality, cost, economy.full_renovation_duration, economy.full_renovation_horizon_months, target)
+
+
+def project_constraint(project, start, eligible_from, cash):
+    if project.full_target is None and start < eligible_from:
+        return "ordinary_renovation_cooldown"
+    if project.cost > cash:
+        return "insufficient_cash"
+    return None
+
+
+def project_menu(unit, economy, start, cash):
+    eligible_from = renovation_eligible_month(unit, economy.renovation_cooldown_months)
+    return (p for p in possible_projects(unit, economy) if project_constraint(p, start, eligible_from, cash) is None)
 
 
 def _discounted_margin(margin, rate, delay, months):
@@ -137,7 +165,8 @@ def renovation_reference_rents(city, economy):
     return {nid: median(values) for nid, values in samples.items()}
 
 
-def renovation_options(city, apartment, economy, policy, references=None, *, renewal_quote=None, stays_withdrawn=False, appraisal=None):
+def renovation_options(city, apartment, economy, policy, references=None, *, renewal_quote=None, stays_withdrawn=False,
+                       appraisal=None, committed_units=None, audit=None):
     """Value each cash-funded upgrade against renting at the unit's current quality."""
     a, e = apartment, economy
     if a.is_reserve and not a.on_market and e.renovation_cost_rule != "fixed":
@@ -149,7 +178,7 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
     if a.id in city.renovation_notices or (e.renovation_cost_rule != "fixed" and
             city.month + notice < renovation_eligible_month(a, e.renovation_cooldown_months)):
         return []
-    if a.id in city.reserved_ids() or any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
+    if a.id in (city.committed_unit_ids() if committed_units is None else committed_units):
         return []
     if occupied:
         lease = city.leases[a.id]
@@ -162,7 +191,7 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
     if e.renovation_evidence == "shared_profit":
         if a.withdrawn_month == city.month and e.renovation_cost_rule != "fixed":
             return []
-        return appraisal.projects(a, notice=notice)
+        return appraisal.projects(a, notice=notice, audit=audit)
     if e.renovation_evidence == "owner_comparables":
         if not isinstance(references, NeighborhoodPricing) or not references.new_leases_only:
             raise ValueError("Owner appraisal requires the configured new-lease comparable sample")

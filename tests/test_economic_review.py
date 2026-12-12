@@ -48,8 +48,17 @@ class EconomicReviewTests(unittest.TestCase):
         self.assertTrue(unit.withdrawn)
         sim._reactivate_withdrawn(market)
         self.assertTrue(unit.withdrawn)
-        sim.city.month = 13
-        sim._reactivate_withdrawn({"N2": 200., "N1": 200.})
+        eligible = unit.earliest_reentry_month
+        low, high = cfg.pricing.withdrawal_cooldown_months
+        self.assertTrue(low <= eligible - sim.city.month <= high)
+        recovery = {"N2": 200., "N1": 200.}
+        sim.city.month = eligible - 1
+        sim._reactivate_withdrawn(recovery)
+        self.assertTrue(unit.withdrawn)
+        sim.city.month = eligible
+        sim._reactivate_withdrawn(market)
+        self.assertTrue(unit.withdrawn)
+        sim._reactivate_withdrawn(recovery)
         self.assertFalse(unit.withdrawn)
         self.assertIsNone(unit.floor_since_month)
 
@@ -153,6 +162,9 @@ class EconomicReviewTests(unittest.TestCase):
         self.assertEqual(result.loc[1,"unvalued_households"],1)
         self.assertEqual(result.loc[2,"unvalued_households"],1)
         self.assertTrue(np.isnan(result.loc[2,"realized_bundle_income_gain"]))
+        pd.testing.assert_frame_equal(paired_income_gain(rows,ref,after_month=1), result.loc[[2]])
+        with self.assertRaisesRegex(ValueError, "identical opening households"):
+            paired_income_gain(rows.iloc[1:],ref,after_month=1)
 
     def test_landlord_does_not_pay_for_a_voluntary_move(self):
         sim = Simulation(config(renewal_timing="expiry", buyout_no_deal="ordinary_choice"))

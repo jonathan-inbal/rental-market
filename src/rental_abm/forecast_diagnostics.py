@@ -89,7 +89,7 @@ def forecast_diagnostics(path, first, last, quality=5.):
         "month", "apartment_id", "signed_rent", "comparable_count", "signed_estimate", "posted_estimate", "production_reference"])
 
 
-def save_profit_scores(path, offers, horizon, annual_rate, last_month):
+def save_profit_scores(path, offers, horizon, annual_rate, last_month, *, renewed_units=None):
     """Compare prospective unit forecasts with complete discounted operating ledgers."""
     import numpy as np
 
@@ -99,6 +99,14 @@ def save_profit_scores(path, offers, horizon, annual_rate, last_month):
     offers["length"] = np.ceil(offers.window.astype(float)).astype(int)
     offers["end"] = offers.month+offers.length-1
     matured = offers[offers.end.le(last_month)].copy()
+    conditional = matured.decision.eq("renewal_if_accepted")
+    if conditional.any():
+        if renewed_units is None:
+            with (path/"events.jsonl").open("rb") as events:
+                renewed_units = {(e["month"], e["apartment_id"]) for line in events if b'"rent_review"' in line
+                                 for e in (json.loads(line),) if e["event"] == "rent_review" and e.get("occupied")}
+        accepted = pd.MultiIndex.from_frame(matured[["month", "apartment_id"]]).isin(renewed_units)
+        matured = matured.loc[~conditional | accepted].copy()
     if len(matured):
         ids = pd.Index(matured.apartment_id.unique())
         # Only the previous H months and units with a scoreable forecast are required.
@@ -116,7 +124,8 @@ def save_profit_scores(path, offers, horizon, annual_rate, last_month):
                 pv = weights[:length]@net
                 matured.loc[group.index,"actual"] = pv-(length-group.window)*weights[length-1]*net[-1]
         current = None
-        for chunk in pd.read_csv(path/"apartments.csv",usecols=["month","apartment_id","contract_rent","maintenance_paid"],
+        fields = {"month","apartment_id","contract_rent","maintenance_paid","withdrawn_cost_paid"}
+        for chunk in pd.read_csv(path/"apartments.csv",usecols=fields.__contains__,
                                  chunksize=100000):
             for m,g in chunk.groupby("month",sort=False):
                 if m != current:
@@ -126,10 +135,13 @@ def save_profit_scores(path, offers, horizon, annual_rate, last_month):
                 positions = ids.get_indexer(g.apartment_id)
                 keep = positions>=0
                 net = g.contract_rent.fillna(0.)-g.maintenance_paid.fillna(0.)
+                if "withdrawn_cost_paid" in g:
+                    net -= g.withdrawn_cost_paid.fillna(0.)
                 ring[m%capacity,positions[keep]]=net.to_numpy()[keep]
         close_month(current)
     rows = []
-    for kind in ("opening","renewal"):
+    renewal_kinds = offers.loc[offers.decision.ne("opening"), "decision"].unique()
+    for kind in ("opening", *(renewal_kinds if len(renewal_kinds) else ("renewal",))):
         subset=matured[matured.decision.eq(kind)]
         errors = subset.forecast-subset.actual if len(subset) else pd.Series(dtype=float)
         windows = offers.loc[offers.decision.eq(kind),"window"]
@@ -144,14 +156,18 @@ def logged_profit_offers(path):
     """Read only decision events with a genuine prospective operating forecast."""
     with (path/"events.jsonl").open("rb") as events:
         for line in events:
-            if b'"opening_net_income_pv"' in line or b'"expected_profit_pv"' in line:
+            if b'"opening_net_income_pv"' in line or b'"expected_profit_pv"' in line or b'"renewal_if_accepted_profit_pv"' in line:
                 e = json.loads(line)
                 if e.get("effective_month", e["month"]) > 0:
                     yield profit_offer(e)
 
 
 def profit_offer(event):
-    opening = event["event"] == "listing_priced"
-    row = ("opening" if opening else "renewal",event.get("effective_month", event["month"]),event["apartment_id"],
-           event["opening_net_income_pv"] if opening else event["expected_profit_pv"])
+    if event["event"] == "listing_priced":
+        kind, forecast = "opening", event["opening_net_income_pv"]
+    elif "renewal_if_accepted_profit_pv" in event:
+        kind, forecast = "renewal_if_accepted", event["renewal_if_accepted_profit_pv"]
+    else:
+        kind, forecast = "renewal", event["expected_profit_pv"]
+    row = (kind,event.get("effective_month", event["month"]),event["apartment_id"],forecast)
     return (*row,event["valuation_months"]) if event.get("valuation_months") else row

@@ -1,5 +1,7 @@
 # Income-only tenants and finite buyout payments (version 0.2.0)
 
+**Historical version 0.2.0.** The current city uses a 20-year payout and an income-based moving expense. The annuity identity below still applies. [Current buyout income](model.md#consumption-and-buyout-income) · [Moving expense](model.md#estimated-moving-cost)
+
 User-selected defaults: 7% effective annual discount rate, shared by tenants and
 landlords; 10-year buyout payout term; zero tenant moving costs. No tenant wealth
 balance, asset drawdown, saving or borrowing is modeled.

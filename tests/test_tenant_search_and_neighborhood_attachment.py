@@ -11,6 +11,7 @@ from common import ROOT, Simulation, config
 from rental_abm.attachment import forecast_attachment, neighborhood_attachment_bonus
 from rental_abm.config import load_config, load_saved_config
 from rental_abm.decisions.valuation import FrozenForecast
+from rental_abm.entities import PendingMove
 from rental_abm.initialization import load_initial_state
 from rental_abm.welfare import willingness_to_pay
 
@@ -29,6 +30,18 @@ class TenantSearchTests(unittest.TestCase):
             unit.listing_start_month = unit.available_from = 1
             sim.city.post_listing(unit, 1000.)
         return sim
+
+    def test_shrinking_menu_reflects_live_signatures_and_reservations_in_order(self):
+        sim = self.model()
+        city = sim.city
+        initial = city.available()
+        sim.transactions.move("T1", "A4", 1000.)
+        sim.transactions.schedule_move(PendingMove("T2", "A2", "A5", 1000., city.month+1))
+        remaining = city.available(initial)
+        self.assertEqual(remaining, city.available())
+        self.assertEqual([a.id for a in remaining], ["A6"])
+        self.assertEqual(city.committed_unit_ids(), {"A2", "A5"})
+        self.assertEqual(city.apartments["A1"].available_from, city.month+1)
 
     def search(self, sim, ids, values, *, notice):
         t = sim.city.tenants["T1"]
@@ -122,13 +135,13 @@ class TenantSearchTests(unittest.TestCase):
         for path in (ROOT/"configs").glob("city*.toml"):
             e = load_config(path).economy
             self.assertEqual((e.notice_search_rule,e.notice_rent_margin,e.attachment_max_bonus,e.neighborhood_attachment_max_bonus),
-                             ("rent_margin_recall",50.,.5,.125))
+                             ("rent_margin_recall",50.,.5,.5))
             self.assertEqual(pickle.loads(pickle.dumps(e)), e)
 
 
 class NeighborhoodAttachmentTests(unittest.TestCase):
     def test_local_move_renewal_and_return_preserve_the_correct_clocks(self):
-        sim = Simulation(config("free_market", attachment_max_bonus=.5, neighborhood_attachment_max_bonus=.125))
+        sim = Simulation(config("free_market", attachment_max_bonus=.5, neighborhood_attachment_max_bonus=None))
         city = sim.city
         tenant = city.tenants["T1"]
         city.apartments["A4"].neighborhood_id = "N1"
@@ -136,6 +149,7 @@ class NeighborhoodAttachmentTests(unittest.TestCase):
         e = sim.config.economy
         local = neighborhood_attachment_bonus(tenant, 60, 60, e)
         self.assertGreater(local, 0.)
+        self.assertAlmostEqual(forecast_attachment(city, tenant, "A1", 60, 0, e), 2 * local)
         self.assertAlmostEqual(forecast_attachment(city, tenant, "A4", 60, 0, e), local)
         self.assertEqual(forecast_attachment(city, tenant, "A6", 60, 0, e), 0.)
         sim.transactions.move("T1", "A4", 1000.)

@@ -1,6 +1,6 @@
 # Extension guide
 
-The city presets use `LandlordAppraisal` to form feasible alternatives and `RentForecast` to discount them. Change the shared forecast there when a decision should apply to listings, renewals, investments and reserve entry. Each resolved configuration saves its regression coefficients. The funded-profit bid component receives two already-discounted operating values. [Landlord equations and fitting procedure](landlord-profit.md)
+The city presets use `LandlordAppraisal` to form feasible alternatives and `RentForecast` to discount them. Change the shared forecast there when a decision should apply to listings, renewals, investments and reserve entry. Select the incumbent rule with `pricing.renewal_pricing_rule`. The standard `vacancy_parity` rule uses `opening_horizon_months` and `renewal_discount`. The independent `pricing.cash_flow_rule` switch selects the current `tenancy_calendar` or archived `legacy` calculation. The lease calendar and owner-visible expiry evidence live in `landlord_calendar.py`. Archived shared-profit configurations retain `acceptance_model`. The funded-profit bid component receives two already-discounted operating values. [Landlord equations and fitting procedure](landlord-profit.md)
 
 
 ## Where to change a decision
@@ -14,6 +14,9 @@ The city presets use `LandlordAppraisal` to form feasible alternatives and `Rent
 | Tenant forecasts and bargaining | `frozen` and `split_surplus` | Forecasts discount monthly utility and handle payment dates. Bargaining splits the feasible interval. [Valuation](../src/rental_abm/decisions/valuation.py) · [Bargaining](../src/rental_abm/decisions/bargaining.py) |
 | Landlord evidence and decisions | `pricing.opening_rent_rule = "shared_profit"`, `economy.renovation_evidence = "shared_profit"` | The appraisal combines owner-visible evidence, costs and legal constraints. The price forecast is shared across actions. Selecting only `components.pricing` does not replace the active appraisal. [Appraisal](../src/rental_abm/landlord_appraisal.py) · [Market evidence](../src/rental_abm/landlord_market.py) · [Price and cash forecast](../src/rental_abm/landlord_profit.py) |
 | Landlord vacancy beliefs | `pricing.vacancy_belief_rule` | Select the archive fit, a fixed heuristic or an owner-specific adaptive heuristic. Both heuristics use the same relative-rent and vacancy inputs and feed the same discounted valuation. [Learning rule and output](landlord-profit.md#switchable-landlord-beliefs-about-vacancy) · [Implementation](../src/rental_abm/vacancy_beliefs.py) |
+| Vacancy evidence at a given price and quality | `pricing.vacancy_forecast_rule = "unit_history"` | Register an estimator in `VACANCY_FORECASTS`. It receives the prior, visible neighborhood outcomes, applicable own outcomes, target quality and feasible prices. Its match probabilities feed listing, renewal and investment forecasts. `opening_decision_rule` independently selects the prices to try. [Forecast interface](../src/rental_abm/listing_outcomes.py) |
+| Investment valuation | `economy.renovation_valuation_rule = "discounted_cash_flow"` | Register a valuation factory in `INVESTMENT_VALUATIONS`. It prices operating cash, construction, outside use and subsequent vacancy for each action. [Valuation](../src/rental_abm/investment.py) |
+| Investment decisions | `economy.renovation_decision_rule = "feasible_alternatives"` | Register project and entry comparison functions together in `INVESTMENT_DECISIONS`. They select which actions to compare and receive the configured valuation. Both ordinary runs and policy sweeps call this shared appraisal. [Decision rules](../src/rental_abm/investment.py) · [Independent substitution test](../tests/test_investment_choices.py) |
 | Rent regulation | Selected by `run.scenario` | Legal ceilings, eligibility and the persistence of a cap belong to the policy. Coverage belongs to initialization. [Policies](../src/rental_abm/policies/__init__.py) |
 | Welfare | Willingness to pay against the configured reference | Resident welfare uses settled utility, and transfer accounting uses completed transactions. Matched-household income compensation is a separate calculation. [Rent inversion](../src/rental_abm/welfare.py) · [Matched accounts](../src/rental_abm/policy_comparison.py) |
 
@@ -82,8 +85,7 @@ Possible extensions include an explicit time cost per search round and tenant in
 
 ## Buyout income streams
 
-Tenant.income is base monthly income. Call tenant.income_at(month) for base plus
-active buyout income and tenant.annuity_income_at(month) for the buyout portion.
+`tenant.income` stores monthly base income before lifecycle adjustment. Use `tenant.base_income_at(month)` for the retirement-adjusted amount, `tenant.annuity_income_at(month)` for active installments, and `tenant.income_at(month)` for their sum.
 BuyoutIncomeStream stores monthly_amount, start_month (inclusive) and end_month
 (exclusive). Do not multiply buyout payments by exogenous base-income growth.
 Use economy.monthly_discount_rate and economy.buyout_payout_months rather than

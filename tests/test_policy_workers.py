@@ -40,6 +40,19 @@ def install_frozen_worker():
 
 
 class PolicyWorkersTests(unittest.TestCase):
+    def test_opt_in_profile_records_calls_inside_the_policy_worker(self):
+        import pstats
+        sim, _ = fixture()
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            def recorded_policy(*, source_config, output_dir):
+                return output_dir
+            with patch.object(runner, "Simulation") as model:
+                model.return_value.run.side_effect = recorded_policy
+                result, _ = runner.run_policy(sim.config, sim.city, None, "fixture", folder, profile_workers=True)
+            stats = pstats.Stats(str(result / "performance.pstats"))
+            self.assertTrue(any(name == "recorded_policy" for _, _, name in stats.stats))
+
     def test_parallel_and_serial_start_from_the_same_private_city(self):
         sim,unit=fixture()
         configs=[replace(sim.config,run=replace(sim.config.run,scenario=s)) for s in STANDARD_TEST_SHARES]
@@ -64,7 +77,7 @@ class PolicyWorkersTests(unittest.TestCase):
             self.assertEqual(dict(os.environ), {"OMP_NUM_THREADS": "2"})
 
     def test_combined_reports_follow_requested_order_when_workers_finish_in_reverse(self):
-        def reversed_batch(configs,initial,shares,source,experiment,workers):
+        def reversed_batch(configs,initial,shares,source,experiment,workers, *, profile_workers=False):
             self.assertEqual(workers,3)
             for cfg in reversed(configs):
                 yield experiment/f"{cfg.run.seed}-{cfg.run.scenario}",1.
@@ -73,7 +86,8 @@ class PolicyWorkersTests(unittest.TestCase):
             return {"scenario":path.name.split("-",1)[1],"run_directory":path.name}
 
         with tempfile.TemporaryDirectory() as tmp:
-            args=["run_experiments","--workers","3","--no-shared-initialization","--replications","2","--save-dir",tmp]
+            args=["run_experiments","--scenarios",*SCENARIOS,"--workers","3","--no-shared-initialization",
+                  "--replications","2","--save-dir",tmp]
             with patch.object(sys,"argv",args), patch.object(runner,"run_policy_batch",reversed_batch), \
                     patch.object(runner,"comparison_row",summary), patch("rental_abm.plotting.plot_comparison"):
                 runner.main()

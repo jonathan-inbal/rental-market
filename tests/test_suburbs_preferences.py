@@ -1,10 +1,17 @@
 import unittest
 from dataclasses import replace
-from common import config, Simulation
+from common import ROOT, config, Simulation
+from rental_abm.config import load_config
 from rental_abm.decisions.valuation import annuity_factor
 
 
 class SuburbsPreferenceTests(unittest.TestCase):
+    def test_default_affinity_in_all_presets(self):
+        for path in (ROOT / "configs").glob("*.toml"):
+            with self.subTest(preset=path.name):
+                economy = load_config(path).economy
+                self.assertEqual((economy.suburbs_affinity_mean, economy.suburbs_affinity_std), (0., .35))
+
     def test_strong_tastes_can_outweigh_large_rent_premiums_in_either_direction(self):
         s = Simulation(config(outside_option_mode='initial_average'))
         t = s.city.tenants['T1']

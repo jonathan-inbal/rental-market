@@ -88,7 +88,7 @@ class CensusInflationSocialTests(unittest.TestCase):
         self.assertAlmostEqual(a.operating_cost,175*1.03*(.75+.5*4))
         s.city.landlords[a.owner_id].cash=1e9
         options=renovation_options(s.city,a,s.config.economy,s.policy,{a.neighborhood_id:2000})
-        self.assertEqual(len(options),3)
+        self.assertEqual([option.gain for option in options],[1,2])
         for option in options:
             expected=175*1.03*(.75+.5*(4+option.gain))*(1+s.config.economy.monthly_inflation_rate)**option.duration
             self.assertAlmostEqual(option.expected_maintenance,expected)

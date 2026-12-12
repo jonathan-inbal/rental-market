@@ -66,8 +66,9 @@ class ConstantDollarComparisonTests(unittest.TestCase):
             source = source.replace('../data/example', str(ROOT/'data/example'))
             source = source.replace('../save', str(root/'runs'))
             cfg = root/'run.toml'; cfg.write_text(source)
+            # This check shares the same 50% designation across its three policies.
             subprocess.run([sys.executable, str(ROOT/'scripts/run_experiments.py'), '--config', str(cfg),
-                            '--immigration-rate', '4'],
+                            '--scenarios', 'free_market', 'stabilized', 'buyout_reset', '--immigration-rate', '4'],
                            cwd=ROOT, check=True, capture_output=True, text=True)
             experiment = next((root/'runs').glob('comparison_*'))
             manifest = json.loads((experiment/'experiment.json').read_text())

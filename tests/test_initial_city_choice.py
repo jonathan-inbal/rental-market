@@ -82,3 +82,7 @@ class InitialCityChoiceTests(unittest.TestCase):
         self.assertEqual(cfg.run.initial_population_mode,'city_choice')
         self.assertTrue(cfg.run.comparison_shared_initialization)
         self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,2)
+        self.assertEqual(cfg.run.initial_listing_limit, 40)
+        self.assertFalse(cfg.run.initial_matching_reconsideration)
+        with (Path(cfg.run.data_dir) / "tenants.csv").open() as f:
+            self.assertEqual(sum(row["arrival_month"] == "0" for row in csv.DictReader(f)), 720)

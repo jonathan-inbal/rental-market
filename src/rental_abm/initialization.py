@@ -5,7 +5,7 @@ import json
 import math
 from .decisions import CONSUMPTION_RULES
 from .entities import (Tenant, Landlord, Apartment, Neighborhood, Lease, City,
-                       BuyoutIncomeStream, PendingBuyout, PendingMove, RenovationNotice, RentalRecord, OutsideBenchmark, PostedRent)
+                       BuyoutIncomeStream, PendingBuyout, PendingMove, RenovationNotice, RentalRecord, OutsideBenchmark, PostedRent, ExpiryOutcome)
 from .maintenance import quality_factor
 
 INPUT_FILES = ("tenants.csv", "landlords.csv", "apartments.csv", "neighborhoods.csv")
@@ -209,6 +209,7 @@ def load_initial_state(path):
         pending_moves=[PendingMove(**v) for v in raw.get("pending_moves", [])],
         rental_history=[RentalRecord(**v) for v in raw["rental_history"]],
         renewal_history=[RentalRecord(**v) for v in raw.get("renewal_history", [])],
+        expiry_history=[ExpiryOutcome(**v) for v in raw.get("expiry_history", [])],
         initial_market_rents=[RentalRecord(**v) for v in raw.get("initial_market_rents",[])],
         posted_rents={int(month): {aid: PostedRent(**record) for aid, record in records.items()}
                       for month, records in raw.get("posted_rents", {}).items()},
@@ -245,6 +246,6 @@ def load_initial_state(path):
             if event["event"] in ("listing_priced", "initial_competitive_discount", "initial_listing_discount"):
                 unit = city.apartments[event["apartment_id"]]
                 city.posted_rents.setdefault(0, {})[unit.id] = PostedRent(
-                    0, unit.id, unit.neighborhood_id, event["asking_rent"], unit.quality)
+                    0, unit.id, unit.neighborhood_id, event["asking_rent"], unit.quality, listing_start_month=0)
     city.assert_invariants()
     return city

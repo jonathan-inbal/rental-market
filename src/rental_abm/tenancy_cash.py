@@ -162,10 +162,12 @@ class SignedTenancy:
             expenses += (costs.surcharge-costs.reassessed)*before
         return receipts,expenses,active,indexed
 
-    def cash(self, mass, prices, n, v, costs, offset):
+    def cash(self, mass, prices, n, v, costs, offset, *, active_until=None):
         weights = age_weights(n, len(mass), self.term, self.ages, v)
         receipts = (mass * self.income(weights, prices)).sum(axis=0)
         unlet = 1. - np.cumsum(mass, axis=0)
+        if isinstance(active_until,np.ndarray):
+            unlet = np.where(np.arange(len(mass))[:,None] < active_until,unlet,0.)
 
         def exposure(months, discount):
             rounds = min(months, len(mass))

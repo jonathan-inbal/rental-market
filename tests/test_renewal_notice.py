@@ -134,7 +134,7 @@ class RenewalNoticeTests(unittest.TestCase):
         with patch.object(sim, "_visible_units", return_value=[]):
             first = sim.step()
             plan = city.renovation_notices["A1"]
-            self.assertEqual((plan.start_month, plan.cost, plan.duration), (2, 2400., 2))
+            self.assertEqual((plan.start_month, plan.cost, plan.duration), (2, 2400., 1))
             self.assertEqual(self.events(sim, "renovation_announced")[0]["cash_after"], 0.)
             self.assertFalse(self.events(sim, "renewal_offered"))
             self.assertEqual((first["escrow_balance"], first["renovation_costs"]), (2400., 0.))
@@ -147,7 +147,7 @@ class RenewalNoticeTests(unittest.TestCase):
         self.assertEqual((second["escrow_balance"], second["renovation_costs"]), (0., 2400.))
         started, = self.events(sim, "renovation_started")
         self.assertEqual((started["occupied"], started["cash_after"], started["paid_from_escrow"]), (True, 0., 2400.))
-        self.assertEqual(city.apartments["A1"].renovation_end_month, 4)
+        self.assertEqual(city.apartments["A1"].renovation_end_month, 3)
         self.assertNotIn("A1", city.leases)
         self.assertEqual(self.events(sim, "search_pool")[0]["expiry_tenant_ids"], ["T1"])
 

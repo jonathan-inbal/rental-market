@@ -1,0 +1,340 @@
+"""Landlord investment decisions. Value each course of action before comparing it."""
+from dataclasses import dataclass
+from collections.abc import Callable
+from functools import cached_property
+
+from .landlord_profit import RentForecast, Value, active_pv, annuity, prorated_annuity
+from .opening_rent import exceeds_wait_limit
+from .renovations import RenovationOption, possible_projects, project_constraint, renovation_eligible_month, wear_clock_origin, worn_quality
+
+
+@dataclass(frozen=True)
+class Alternative:
+    name: str
+    operating: float
+    outside_use: float = 0.
+    wait: float = 0.
+    rent: float | None = None
+    first_match: float | None = None
+
+    @property
+    def total(self):
+        return self.operating + self.outside_use
+
+
+@dataclass(frozen=True)
+class Entry:
+    rental: Value
+    alternative_pv: float
+    observed: bool
+    rental_outside_pv: float = 0.
+    feasible: bool = True
+
+    @property
+    def gain(self):
+        return self.rental.net + self.rental_outside_pv - self.alternative_pv
+
+
+@dataclass(frozen=True)
+class ImprovedRental:
+    forecast: RentForecast
+    rent: Value
+    quality: float
+    construction: float
+    invoice_pv: float
+    outside_use: float
+    legacy_hurdle: float
+
+    @property
+    def operating(self):
+        """Rental profit after construction upkeep and the discounted project invoice."""
+        return self.rent.net - self.construction - self.invoice_pv
+
+
+def monthly_outside_use(unit, economy, month):
+    if unit.reservation_profit_share is not None:
+        return unit.reservation_profit
+    return (unit.reserve_value or 0.) * (1+economy.monthly_inflation_rate)**month
+
+
+def outside_use_pv(monthly, horizon, discount_factor, growth):
+    return monthly * prorated_annuity(horizon, discount_factor*growth)/growth
+
+
+class DiscountedInvestment:
+    """Value actions on the same decision date, with a separate common horizon for each project."""
+    def __init__(self, appraisal, unit, notice):
+        self.app = appraisal
+        self.unit = unit
+        self.notice = notice
+        self.dormant = unit.withdrawn or unit.state == "reserve"
+        self.occupied = unit.id in appraisal.city.leases
+        self.outside_rate = monthly_outside_use(unit, appraisal.economy, appraisal.city.month)
+        self.as_is_values = {}
+        self.carrying = {}
+
+    @cached_property
+    def current(self):
+        return self.app.forecast(self.unit)
+
+    @cached_property
+    def direct_entry(self):
+        return self.app.entry(self.unit)
+
+    @cached_property
+    def observed(self):
+        ev = self.current.evidence
+        return bool(ev.signed_count or ev.priced_count or ev.listing_reference)
+
+    @cached_property
+    def can_withdraw_now(self):
+        if self.occupied or self.dormant or self.unit.available_from > self.app.city.month:
+            return False
+        p, u = self.app.pricing, self.unit
+        if p.withdrawal_rule == "vacancy_wait_review":
+            return (u.completed_vacant_months(self.app.city.month) >= p.vacancy_deadline_months and
+                    exceeds_wait_limit(self.app.withdrawal_wait(u)[1], p.withdrawal_max_wait_months))
+        if u.reservation_profit_share is not None:
+            value = self.app.vacant_operation(u)
+            return value.net < self.app.required_profit(u, value)
+        return False
+
+    def outside(self, horizon):
+        f = self.current
+        if f.pricing.uses_tenancy_calendar and self.unit.reservation_profit_share is not None:
+            pv = self.unit.reservation_profit_share * f.calendar_costs(horizon,0,0,1.)[1]
+        else:
+            pv = outside_use_pv(self.outside_rate, horizon, f.v, f.costs.monthly_growth)
+        carry = 0. if self.unit.state == "reserve" else f.withdrawn_cost * prorated_annuity(horizon,f.v)
+        return Alternative("stay_off_market" if self.dormant else "withdraw_now", -carry, pv)
+
+    def exit_use(self, cash):
+        if cash.withdrawn_fixed_pv is not None and self.unit.reservation_profit_share is not None:
+            return self.unit.reservation_profit_share * cash.withdrawn_fixed_pv
+        return self.outside_rate * cash.withdrawn_months_pv
+
+    def direct_rental(self, horizon):
+        return self.current.opening(self.current.floor, horizon)
+
+    def as_is(self, horizon):
+        if horizon in self.as_is_values:
+            return self.as_is_values[horizon]
+        f, u, month = self.current, self.unit, self.app.city.month
+        factor = 1.
+        if self.occupied:
+            label = "renew"
+            if horizon <= self.notice:
+                return Alternative(label, 0.)  # Common cash before effective notice.
+            cash = self.app.renewal(u, horizon-self.notice, effective_month=month+self.notice)
+            factor = f.v**self.notice
+        elif self.dormant:
+            label = "list_as_is"
+            cash = self.direct_rental(horizon)
+        elif u.available_from > month:
+            label = "list_after_release"
+            cash = f.after_departure(f.floor, horizon, release_in=u.available_from-month)
+        else:
+            label = "continue_listing"
+            ask, age, hold = self.app.continuing_quote(u)
+            cash = f.opening(f.floor, horizon, rent=ask, age=age, hold=hold)
+        choice = Alternative(label, factor*cash.net, factor*self.exit_use(cash),
+                             cash.wait, cash.rent, cash.first)
+        self.as_is_values[horizon] = choice
+        return choice
+
+    def renovated(self, project):
+        u, app, e = self.unit, self.app, self.app.economy
+        delay = self.notice + project.duration
+        quality = project.full_target
+        if quality is None:
+            condition = u.quality
+            if e.degradation_enabled:
+                age = app.city.month-wear_clock_origin(u)
+                wear = (age+delay)//e.degradation_interval_months - age//e.degradation_interval_months
+                condition = worn_quality(condition, wear, e)
+            quality = condition + project.gain
+        target = app.forecast(u, quality, delay, after_renovation=True)
+        rent = app._project_rental(u, target, quality, project.horizon, delay)
+        if project.duration not in self.carrying:
+            self.carrying[project.duration] = (app._construction_flows(u, self.notice, project.duration)
+                                               if e.renovation_cost_rule == "fixed" else (0., 0.))
+        construction, construction_hurdle = self.carrying[project.duration]
+        return ImprovedRental(target, rent, quality, construction, project.cost*self.current.v**self.notice,
+                              self.exit_use(rent),
+                              app.required_profit(u, rent, target.costs.fixed) + construction_hurdle)
+
+
+@dataclass(frozen=True)
+class Comparison:
+    as_is: Alternative
+    outside: Alternative | None
+    benchmark: Alternative
+    project_total: float
+    reason: str | None
+    improved: ImprovedRental
+    prior_bill_gain: float | None = None
+
+    @property
+    def gain(self):
+        if self.prior_bill_gain is not None:
+            return self.prior_bill_gain - self.improved.invoice_pv
+        return self.project_total - self.benchmark.total
+
+    @property
+    def gross_gain(self):
+        return self.gain + self.improved.invoice_pv if self.prior_bill_gain is None else self.prior_bill_gain
+
+
+@dataclass(frozen=True)
+class UnvaluedProject:
+    reason: str
+
+
+def feasible_alternatives(values, project):
+    """Compare only executable alternatives. A mandatory future review is already in each rental path."""
+    if values.dormant and not values.observed:
+        return UnvaluedProject("no_market_evidence")
+    as_is = values.as_is(project.horizon)
+    outside = values.outside(project.horizon) if values.dormant or values.can_withdraw_now else None
+    best = as_is
+    if outside is not None:
+        # A direct entry must also pass the ordinary admission review at its own horizon.
+        unavailable = values.dormant and (not values.direct_entry.observed or not values.direct_entry.feasible or
+                                          values.direct_entry.gain < 0)
+        if unavailable or outside.total >= as_is.total:
+            best = outside
+    improved = values.renovated(project)
+    total = improved.operating + improved.outside_use
+    reason = None
+    if improved.forecast.quote_ceiling < improved.forecast.floor:
+        reason = "no_feasible_target_ask"
+    elif total <= best.total:
+        reason = "does_not_beat_" + best.name
+    return Comparison(as_is, outside, best, total, reason, improved)
+
+
+def reservation_hurdle(values, project):
+    """Archived rule, with a separate absolute profit hurdle even on active listings."""
+    unit = values.unit
+    if values.dormant and unit.reservation_profit_share is not None and not values.direct_entry.observed:
+        return UnvaluedProject("no_market_evidence")
+    as_is = values.as_is(project.horizon)
+    best = Alternative(as_is.name, as_is.operating, wait=as_is.wait)
+    idle = values.can_withdraw_now
+    if values.dormant:
+        entry = values.direct_entry
+        idle = (not entry.observed or (entry.gain < 0. if unit.reservation_profit_share is not None
+                                       else entry.gain <= max(0., unit.withdrawn_profit_pv or 0.)))
+    elif (values.app.pricing.withdrawal_rule != "vacancy_wait_review" and as_is.operating < 0 and
+          not values.occupied and values.current.regulated and values.app.pricing.stabilized_withdrawal_rule == "operating_loss"):
+        idle = True
+    if idle:
+        best = Alternative("idle", 0.)
+    improved = values.renovated(project)
+    # Original archives subtract the baseline before the invoice. Preserve that
+    # order to reproduce their exact gains and their decision-event hashes.
+    gross = improved.rent.net - improved.construction - best.total
+    reason = None
+    if gross <= improved.invoice_pv:
+        reason = "does_not_beat_" + best.name
+    elif unit.reservation_profit_share is not None and improved.operating <= improved.legacy_hurdle:
+        reason = "below_reservation_profit"
+    return Comparison(as_is, None, best, improved.operating, reason, improved, gross)
+
+
+def compare_entry(values, horizon):
+    cash = values.direct_rental(horizon)
+    h = cash.valuation_months if horizon is None else horizon
+    return Entry(cash, values.outside(h).total, values.observed,
+                 values.exit_use(cash), values.current.quote_ceiling >= values.current.floor)
+
+
+def hurdle_entry(values, horizon):
+    cash = values.direct_rental(horizon)
+    unit, f = values.unit, values.current
+    if unit.reservation_profit_share is not None:
+        hurdle = values.app.required_profit(unit, cash)
+    elif unit.is_reserve:
+        growth = f.costs.monthly_growth
+        indexed = cash.indexed_active
+        if indexed is None:
+            indexed = cash.active if growth == 1 else active_pv(horizon,f.v*growth,f.listing_window(horizon),cash.unlet)/growth
+        hurdle = float(indexed) * values.outside_rate
+    else:
+        hurdle = 0.
+    return Entry(cash, hurdle, values.observed)
+
+
+@dataclass(frozen=True)
+class InvestmentDecision:
+    project: Callable
+    entry: Callable
+
+
+INVESTMENT_VALUATIONS = {"discounted_cash_flow": DiscountedInvestment}
+INVESTMENT_DECISIONS = {
+    "feasible_alternatives": InvestmentDecision(feasible_alternatives, compare_entry),
+    "reservation_hurdle": InvestmentDecision(reservation_hurdle, hurdle_entry),
+}
+
+
+def investment_options(appraisal, unit, notice, audit=None):
+    e, month = appraisal.economy, appraisal.city.month
+    values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](appraisal, unit, notice)
+    decide = INVESTMENT_DECISIONS[e.renovation_decision_rule].project
+    cash = appraisal.city.landlords[unit.owner_id].cash
+    eligible = renovation_eligible_month(unit, e.renovation_cooldown_months)
+    options = []
+    for project in possible_projects(unit, e):
+        reason = project_constraint(project, month+notice, eligible, cash)
+        if notice + project.duration >= project.horizon:
+            reason = "construction_exceeds_horizon"
+        if audit is not None:
+            record = dict(month=month, apartment_id=unit.id, landlord_id=unit.owner_id, state=unit.state,
+                          current_quality=unit.quality, quality_gain=project.gain, full_target=project.full_target,
+                          duration=project.duration, horizon=project.horizon, cost=project.cost, available_cash=cash,
+                          ordinary_eligible_month=eligible, result=reason)
+            audit[unit.id, project.gain, project.full_target] = record
+        if reason:
+            continue
+        decision = decide(values, project)
+        if isinstance(decision, UnvaluedProject):
+            if audit is not None:
+                record["result"] = decision.reason
+            continue
+        improved = decision.improved
+        if audit is not None:
+            record.update(target_quality=improved.quality, opening_ask=improved.rent.rent,
+                          match_probability=improved.rent.first, target_peer_rounds=improved.forecast.observed_rounds,
+                          as_is_ask=decision.as_is.rent, as_is_first_probability=decision.as_is.first_match,
+                          as_is_own_rounds=values.current.own_rounds, as_is_floor_failures=values.current.own_floor_failures,
+                          as_is_peer_rounds=values.current.observed_rounds, as_is_operating_pv=decision.as_is.operating,
+                          as_is_exit_pv=decision.as_is.outside_use,
+                          immediate_outside_pv=None if decision.outside is None else decision.outside.total,
+                          comparison=decision.benchmark.name, comparison_pv=decision.benchmark.total,
+                          project_operating_pv_after_bill=improved.operating, project_exit_pv=improved.outside_use,
+                          construction_upkeep_pv=improved.construction, project_pv=decision.project_total,
+                          incremental_pv=decision.gain, result=decision.reason or "eligible")
+            if e.renovation_decision_rule == "reservation_hurdle":
+                record["reservation_hurdle_pv"] = improved.legacy_hurdle
+        if decision.reason:
+            continue
+        target, best = improved.forecast, decision.benchmark
+        factor = annuity(project.horizon, values.current.v)
+        gross_gain = decision.gross_gain
+        # Diagnostic decomposition only. The as-is cash displaced during construction
+        # is already in the common-horizon difference and is never deducted a second time.
+        missed = (0. if best.name in ("stay_off_market", "withdraw_now", "idle")
+                  else values.as_is(notice + project.duration).operating)
+        failure, signed, wait = target.lease_outcomes(improved.rent)
+        options.append(RenovationOption(project.gain, project.duration, project.cost, signed,
+            target.costs.fixed + target.costs.reassessed, best.operating/factor, gross_gain/factor,
+            gross_gain+missed, missed, decision.gain, wait, best.wait, baseline_operating_pv=best.operating,
+            project_operating_pv=improved.rent.net-improved.construction, valuation_months=project.horizon,
+            project_opening_quote=improved.rent.rent, probability_unlet_at_pricing_cutoff=failure,
+            full_target=project.full_target, equivalent_monthly_gain=decision.gain/factor,
+            construction_upkeep_pv=improved.construction,
+            reservation_profit_pv=improved.legacy_hurdle if e.renovation_decision_rule == "reservation_hurdle" else 0.,
+            comparison_alternative=best.name, baseline_outside_use_pv=best.outside_use,
+            project_outside_use_pv=decision.project_total-improved.operating))
+    return options

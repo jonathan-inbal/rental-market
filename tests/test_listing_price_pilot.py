@@ -7,11 +7,40 @@ import pandas as pd
 from common import ROOT, config
 
 sys.path.insert(0, str(ROOT / "analysis/listing_price_pilot"))
-from branches import FIRST, ListingExperiment, MatchedOrder
-from run_branches import select_listings
+from branches import FIRST, ListingExperiment, MatchedOrder, event_digest, select_listings
+from renovation_pairs import settlement, summarize_branch
+from trial_results import control_digest
 
 
 class ListingPricePilotTests(unittest.TestCase):
+    def test_paired_cash_discounts_invoices_on_commitment_and_outside_use_only_when_withdrawn(self):
+        unit=SimpleNamespace(state="renovating",quality=1.,withdrawn=False,on_market=False,renovation_end_month=12)
+        sim=SimpleNamespace(city=SimpleNamespace(month=11,apartments={"A":unit},leases={}),
+                            config=SimpleNamespace(economy=SimpleNamespace(monthly_discount_factor=.9,monthly_inflation_rate=0.)),
+                            events=[dict(event="renovation_started",apartment_id="A",cost=15000.),
+                                    dict(event="operating_cost_paid",apartment_id="A",amount=1000.)])
+        first=settlement(sim,"A",0,600.)
+        self.assertEqual(first["cash_pv"],-15900.)
+        self.assertEqual(first["outside_use_pv"],0.)
+        sim.city.month=12
+        unit.state,unit.withdrawn,unit.renovation_end_month="withdrawn",True,None
+        sim.events=[]
+        second=settlement(sim,"A",1,600.)
+        report=summarize_branch(pd.DataFrame([first,second]))
+        self.assertEqual(report["months_to_first_rent"],2)
+        self.assertEqual(report["ever_paid"],0)
+        self.assertEqual(report["construction_months"],1)
+        self.assertEqual(report["months_to_first_renovation"],0)
+        self.assertAlmostEqual(report["economic_value_pv"],-15900.+.81*600)
+
+    def test_archived_event_hash_retains_economic_amounts(self):
+        original=[dict(event="reserve_activated",incremental_profit_pv=800.)]
+        enriched=[dict(**original[0],rental_outside_use_pv=0.)]
+        self.assertEqual(control_digest(enriched,True),event_digest(original))
+        self.assertNotEqual(control_digest(enriched,False),event_digest(original))
+        enriched[0]["incremental_profit_pv"]+=1
+        self.assertNotEqual(control_digest(enriched,True),event_digest(original))
+
     def test_common_draws_preserve_order_and_visibility_of_remaining_options(self):
         ids = [f"A{i:02}" for i in range(40)]
         city = SimpleNamespace(month=FIRST)

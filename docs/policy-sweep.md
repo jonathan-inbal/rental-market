@@ -1,37 +1,35 @@
 # Immigration and information policy sweep
 
 ```bash
-python scripts/run_policy_sweep.py --units 900
+.venv/bin/python scripts/run_policy_sweep.py --dry-run
+.venv/bin/python scripts/run_policy_sweep.py
 ```
 
-The standard sweep runs 360 months per condition with ten randomly assigned
-opening rentals per landlord. The default city has 540 opening households, 100
+The standard sweep uses the comparison launcher's baseline, including seed 73129, adaptive landlord vacancy beliefs and the 120-month reporting burn-in. It runs 360 months per condition with ten randomly assigned
+opening rentals per landlord. The default city has 720 opening households, 100
 rentals and 100 reserve units per neighborhood in nine neighborhoods, and
 90 landlords. Each landlord receives ten reserve rights. `--units` controls
 the opening rental count. The reserve scales with that count.
-Other sizes generate a new stock with a household target equal to 60% of the
-unit count, rounded to the nearest household. The simulation seed controls
-ownership and other assignments. A remainder produces one smaller portfolio.
+Other sizes generate a new stock with the selected city’s opening household-to-rental ratio (80% for the standard preset), rounded to the nearest household. Resizing uses the opening city's saved generation parameters when available, including its stock seed, starting qualities and base maintenance. The TOML supplies the model's maintenance and demographic settings. The simulation seed controls ownership and other assignments. A remainder produces one smaller portfolio.
 
-There are 16 three-policy batches at the default settings. Each batch fixes the
+There are 16 five-policy batches and 80 policy runs at the default settings. Each batch fixes the
 annual potential immigration rate at one of 1%, 3%, 5%, or 7% and gives all
 landlords and tenants, including entrants, the same information score of 25%,
-50%, 75%, or 100%. These scores are also used during month-zero matching.
+50%, 75%, or 100%. The standard opening matching uses a random sample of up to 40 vacancies per applicant at every score. Information scores govern subsequent tenant discovery and landlord evidence.
 For each information score, all batches share the same opening homes, leases,
 tenant characteristics, and ownership. The policy determines which units are
-regulated from month zero onward. The buyout and vacancy-reset scenario
-stabilizes 100%, perpetual stabilization without buyouts covers 50%, and the
-free market covers 0%. The model applies each share separately to opening
+regulated from month zero onward. The policies are free market, perpetual stabilization without buyouts at 50% and 100%, and stabilization with buyouts and vacancy resets at 50% and 100%. The model applies each share separately to opening
 rentals and reserves. Thus comparisons capture differences in coverage and in
 the rules for stabilized tenancies.
 
 The suburbs-to-city rent ratio is set directly from the occupied share of the
 original rental stock plus every reserve unit ever admitted, with equal rents
 at 70% occupancy. The 100%-stabilized
-scenario incorporates freely priced vacancy-reset contracts in the rolling city index. Each batch writes matched monthly welfare accounts at common suburban prices and for the shared opening households. The matched-buyout experiment adds a control with the same coverage and vacancy rules. [Economic implementation report](economic-review-implementation.md)
+scenario incorporates freely priced vacancy-reset contracts in the median of currently occupied market-priced leases. A capped renewal ends a lease’s eligibility for the index. Each batch writes matched monthly welfare accounts at common suburban prices and for the shared opening households. The matched-buyout experiment adds a control with the same coverage and vacancy rules. [Economic implementation report](economic-review-implementation.md)
 
-Options include `--config` for the base TOML, `--units-per-landlord`, `--months`, `--seed`, `--save-dir`,
-`--workers`, `--immigration-rates`, and `--information-scores`. Rates and
+Use `--dry-run` to see the policies, coverages, seed, city size, dimensions and actual worker count before starting. The sweep uses one pool across all policy, immigration and information combinations. It defaults to the smaller of the available CPU count and the number of runs. An explicit `--workers N` can request more processes than cores, up to the number of jobs and the operating system's process-pool limit. Those processes share CPU time. One rate and one score have five independent jobs. With more cells the pool can run jobs from different cells together. Each worker loads a private copy of the opening city for its score. The parent records completed runs in a fixed order and submits each completed cell's matched accounts and comparison plots to the same pool.
+
+Options include `--config` for the base TOML, `--units-per-landlord`, `--months`, `--seed`, `--save-dir`, `--scenarios`, `--workers`, `--immigration-rates`, and `--information-scores`. Passing a TOML uses its model settings, including its seed, just as in the comparison launcher. For the previous three-policy grid under the current model, pass `--scenarios free_market stabilized buyout_reset`. The sweep compares each run's archived resolved configuration with its requested settings before counting it as completed. Rates and
 information scores are supplied as fractions. Each policy gets a standard
 timestamped saved run inside its batch. The experiment's `summary.csv` records
 progress and results. Standard reporting uses months 121–360 inclusive under the default 120-month settling period. The `plots/` folder contains PNG and PDF figures for
@@ -92,8 +90,7 @@ and owner debit cancel in that month's total. Operating
 costs, including the 15% rent-based charge, and the $500 buyout turnover fee enter
 landlord cash profit. Active buyout annuities enter resident budgets during the
 run and can affect willingness to pay. Their sum is a diagnostic column.
-The reserve's imputed alternative-use value enters the supply decision. These
-rental-market welfare accounts omit the value produced or forgone in that use.
+The unit’s reservation profit enters the rental participation decision. It creates no cash payment and contributes no imputed value to the reported welfare accounts.
 Each policy folder includes
 `tenant_surplus.csv`, `landlord_profit.csv`, and `monthly_surplus.csv`.
 
@@ -104,7 +101,7 @@ applies the current definition.
 
 The social surplus CSV for each policy uses immigration rates as columns
 and information scores as rows. `plots/social_surplus_matrix.png` and its PDF
-show all three matrices together in millions of model dollars.
+show a matrix for each selected policy in millions of model dollars.
 
 ### Interpreting the zero-utility totals
 

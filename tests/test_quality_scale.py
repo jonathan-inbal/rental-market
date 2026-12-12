@@ -55,7 +55,7 @@ class QualityScaleTests(unittest.TestCase):
         s=Simulation(cfg);s.city.month=1
         s.city.rental_history=[RentalRecord(0,'x','A4','N2',1000,1,False)]
         a=s.city.apartments['A6'];s.city.landlords[a.owner_id].cash=1e6
-        for quality,expected in [(7,[1,2,3]),(8,[1,2]),(9,[1]),(9.5,[]),(10,[])]:
+        for quality,expected in [(7,[1,2]),(8,[1,2]),(9,[1]),(9.5,[]),(10,[])]:
             a.quality=quality
             self.assertEqual([o.gain for o in renovation_options(s.city,a,cfg.economy,s.policy)],expected)
         s.config=replace(cfg,economy=replace(cfg.economy,maximum_quality=12))

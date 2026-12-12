@@ -6,12 +6,33 @@ from unittest.mock import patch
 import pandas as pd
 from matplotlib import pyplot as plt
 
-from rental_abm.config import SCENARIOS
+from rental_abm.config import SCENARIOS, STANDARD_TEST_SHARES
 from rental_abm.sweep_reporting import SUMMARY_PLOTS, plot_sweep, save_cumulative_surplus_tables, save_sweep_reports, save_surplus_matrices, save_welfare_surface
 from rental_abm.welfare import PRODUCER_SURPLUS_BASIS
 
 
 class SweepReportingTests(unittest.TestCase):
+    def test_standard_grid_labels_both_coverages_in_all_five_welfare_matrices(self):
+        original = self.summary[self.summary.scenario.eq("free_market")]
+        frame = pd.concat([original.assign(scenario=policy) for policy in STANDARD_TEST_SHARES])
+        manifest = dict(immigration_rates=self.rates, information_scores=self.scores, months=600,
+                        stabilized_shares=STANDARD_TEST_SHARES, surplus_utility_reference="suburbs")
+        matrix_titles = []
+
+        def capture(fig, path):
+            if path.name == "social_surplus_matrix":
+                matrix_titles.extend(ax.get_title() for ax in fig.axes if ax.images)
+            plt.close(fig)
+
+        with TemporaryDirectory() as temp, patch("rental_abm.sweep_reporting.save_figure", side_effect=capture):
+            root = Path(temp)
+            save_sweep_reports(frame, root, manifest)
+            for policy in STANDARD_TEST_SHARES:
+                matrix = pd.read_csv(root / "surplus" / f"social_surplus_{policy}.csv", index_col=0)
+                self.assertEqual(matrix.shape, (len(self.scores), len(self.rates)))
+        self.assertEqual(set(matrix_titles), {"Free market", "50% stabilized, no buyouts", "100% stabilized, no buyouts",
+                                               "50% stabilized, buyouts + resets", "100% stabilized, buyouts + resets"})
+
     def test_full_stabilization_and_reset_control_are_in_tables_matrices_and_figures(self):
         original = self.summary[self.summary.scenario.eq("stabilized")]
         summary = pd.concat([original.assign(scenario=name) for name in ("stabilized_full", "vacancy_reset")])

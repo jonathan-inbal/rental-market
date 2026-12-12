@@ -7,7 +7,7 @@ from .interfaces import DecisionContext
 from .utility import evaluate_utility, is_income_budget, prepared_terms, supports_prepared_utility
 from ..entities import Tenant
 from ..commuting import commute_penalty
-from ..attachment import forecast_attachment, initial_tenures, tenure_bonus
+from ..attachment import attachment_age_weights, attachment_path, forecast_attachment, initial_tenures
 from ..social_preferences import coethnic_bonus
 from ..moving_cost import move_surcharge, moving_utility_consumption
 
@@ -105,7 +105,9 @@ class PreparedForecast:
         self.rate = self.economy.monthly_discount_rate
         self.discounts = discount_denominators(self.economy.horizon, self.rate)
         self.attachment_paths = {}
+        self.age_weights = None
         self.income_paths = {}
+        self.terms_by_income = {}
         self.home, self.move_surcharge = move_surcharge(city, tenant, self.economy)
 
     def _income_periods(self, transfer, surcharge):
@@ -142,10 +144,18 @@ class PreparedForecast:
     def _attachment(self, apartment_id):
         tenures = initial_tenures(self.city, self.tenant, apartment_id, self.start_month)
         if tenures not in self.attachment_paths:
-            self.attachment_paths[tenures] = tuple(
-                tenure_bonus(self.tenant, tenures, self.start_month, offset, self.economy)
-                if self.city is not None else 0.0 for offset in range(self.economy.horizon))
+            if self.city is None:
+                self.attachment_paths[tenures] = [0.] * self.economy.horizon
+            else:
+                if self.age_weights is None:
+                    self.age_weights = attachment_age_weights(self.tenant, self.start_month, self.economy)
+                self.attachment_paths[tenures] = attachment_path(tenures, self.age_weights, self.economy)
         return self.attachment_paths[tenures]
+
+    def _terms(self, income):
+        if income not in self.terms_by_income:
+            self.terms_by_income[income] = prepared_terms(self.forecast.utility, self.tenant, income)
+        return self.terms_by_income[income]
 
     def __call__(self, rent, quality, attributes, apartment_id, transfer=0.0):
         if not self.uses_builtin_terms:
@@ -161,8 +171,10 @@ class PreparedForecast:
         for lower, upper, income, expense in periods:
             penalty = commute_penalty(city, tenant, apartment_id, income, economy, self.start_month + lower) if city is not None else 0.0
             consumption = moving_utility_consumption(self.forecast.consumption(income, rent), expense)
-            utility = evaluate_utility(self.forecast.utility, tenant, consumption, quality,
-                                       attributes, income) - penalty + social
+            if not math.isfinite(consumption) or consumption <= 0 or quality <= 0:
+                return float("-inf")
+            terms = self._terms(income)
+            utility = terms.score(consumption, quality, terms.amenity(attributes)) - penalty + social
             for offset in range(lower, upper):
                 period_utility = utility + attachment[offset]
                 if not math.isfinite(period_utility):
@@ -212,11 +224,14 @@ class PreparedForecast:
         social = np.array([coethnic_bonus(city, tenant, uid, economy) for uid in representatives.values()])
         paths = [self._attachment(uid) for uid in representatives.values()]
         shared_path = all(path is paths[0] for path in paths)
-        local_paths = None if shared_path else np.asarray(paths)
+        local_paths = np.asarray(paths[:1] if shared_path else paths)
+        discounts = np.asarray(self.discounts)
+        # Bound temporary month-by-listing matrices for large custom cities.
+        block_months = max(1, 65536 // len(options))
         result = np.zeros(len(options))
         periods = self._income_periods(transfer, self.move_surcharge)
         for lower, upper, income, expense in periods:
-            terms = prepared_terms(self.forecast.utility, tenant, income)
+            terms = self._terms(income)
             amenities = np.array([terms.amenity(city.neighborhoods[nid].attributes) for nid in representatives])
             penalty = np.array([commute_penalty(city, tenant, uid, income, economy, self.start_month + lower)
                                 for uid in representatives.values()])
@@ -227,9 +242,15 @@ class PreparedForecast:
                 # Constant flow can be discounted as an annuity.
                 attachment = sum(bonus / discount for bonus, discount in zip(paths[0], self.discounts))
                 return flow * annuity_factor(economy.horizon, self.rate) + attachment
-            for offset in range(lower, upper):
-                bonus = paths[0][offset] if shared_path else local_paths[area, offset]
-                result += (flow + bonus) / self.discounts[offset]
+            for start in range(lower, upper, block_months):
+                end = min(upper, start + block_months)
+                bonus = local_paths[:, start:end].T if shared_path else local_paths[area, start:end].T
+                terms_by_month = (flow + bonus) / discounts[start:end, None]
+                # Seed each block with the previous total and preserve chronological
+                # addition, including across changes in income or moving costs.
+                terms_by_month[0] += result
+                np.add.accumulate(terms_by_month, axis=0, out=terms_by_month)
+                result = terms_by_month[-1]
         return np.where(np.isfinite(result), result, -np.inf)
 
 

@@ -41,7 +41,7 @@ def apply_maintenance_settings(args, economy):
         setattr(args, key, getattr(economy, key))
 
 
-def generate(args):
+def generate(args, *, demographic_spec=None):
     out = Path(args.output_dir)
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise ValueError("Output directory is not empty; choose a new directory")
@@ -75,7 +75,7 @@ def generate(args):
         raise ValueError("Maintenance quality sensitivity must be nonnegative")
     if args.initial_rent_maintenance_multiplier < 1:
         raise ValueError("Initial rent/maintenance multiplier must be >= 1")
-    spec = census_spec(income_means=tuple(args.group_income_means))
+    spec = demographic_spec or census_spec(income_means=tuple(args.group_income_means))
     spec.validate()
     rng = np.random.default_rng(args.seed)
     side = math.ceil(math.sqrt(args.neighborhoods))

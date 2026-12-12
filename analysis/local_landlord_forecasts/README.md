@@ -1,15 +1,14 @@
 # Local rent and vacancy forecasts
 
-The standard forecast is fitted and checked with `.venv/bin/python analysis/local_landlord_forecasts/validate_tenancy_forecast.py`. It reads completed archives and compares each offer with the following 36 months of operating cash. The fitted inputs are packaged with the model and saved in each resolved configuration. `audit_opening.py` evaluates offers for a fixed saved city. The earlier `fit_landlord_profit.py` reproduces the version 0.48 specification. [Current specification](../../docs/landlord-profit.md) · [Forecast scores](tenancy_backtest.json) · [Opening audit](tenancy_opening_audit.json)
+This page records a historical experiment. The current comparison uses the [standard run command](../../README.md#install-and-run).
+
+The archive-fitted vacancy and tenancy models used by the single-run preset are fitted and checked with `.venv/bin/python analysis/local_landlord_forecasts/validate_tenancy_forecast.py --archive JOINT_EXPERIMENT --baseline BASELINE_RUN --schedules SCHEDULE_EXPERIMENT`. It reads completed archives and compares each offer with the following 36 months of operating cash. The standard five-policy comparison uses adaptive vacancy beliefs. Its [per-offer validation](../../docs/landlord-profit.md#forecast-versus-realized-operating-profit) uses the actual 12-month-plus-wait horizon. The fitted inputs are packaged with the model and saved in each resolved configuration. [Current specification](../../docs/landlord-profit.md) · [Forecast scores](tenancy_backtest.json) · Opening audit (archived `tenancy_opening_audit.json`)
 
 
-From the project root, pass a completed joint calibration experiment to the rolling backtest.
 
-```sh
-.venv/bin/python analysis/local_landlord_forecasts/backtest.py save/joint_calibration_20261123T152352_376950Z
-```
+## Historical rolling backtest
 
-The script reads archived listing events, leases and unit accounts. It writes a timestamped folder under `save/`. The opening month and apartment identify each decision within a given policy and seed. Each new, freely priced listing spell is evaluated once at its first quote. Re-listing after an interruption, or after a lease, begins a new spell. A unit can contribute multiple spells over its lifetime. Only openings with a full subsequent twelve months are scored. For the original validation runs, openings span months 240–349. Each of the eight policy and seed combinations supplies its own market history.
+The retired backtest read archived listing events, leases and unit accounts. It writes a timestamped folder under `save/`. The opening month and apartment identify each decision within a given policy and seed. Each new, freely priced listing spell is evaluated once at its first quote. Re-listing after an interruption, or after a lease, begins a new spell. A unit can contribute multiple spells over its lifetime. Only openings with a full subsequent twelve months are scored. For the original validation runs, openings span months 240–349. Each of the eight policy and seed combinations supplies its own market history.
 
 ## Information and rent
 
@@ -38,11 +37,6 @@ If a listing is still active with probability S at the start of a month, its pro
 
 Run the following command from the project root to fit the regression, compare it with the 12-month exposure forecast, and run the sixteen quote schedules and four additional vacancy-age sensitivity simulations. The archived cities use 900 opening rentals, 7% potential immigration and a 50% individual information score. The optional exposure comparison requires the previous backtest for the same source archive.
 
-```sh
-.venv/bin/python analysis/local_landlord_forecasts/regression.py \
-  save/joint_calibration_20261123T152352_376950Z \
-  --past-forecasts save/local_forecasts_20261123T160638_082620Z
-```
 
 The training outcome at each monthly posting is the number of remaining months to the first freely priced lease in its current posting spell, capped at twelve. An immediate signing yields zero. A spell that disappears or remains unlet for the next twelve months receives twelve. The time model estimates the conditional mean of this bounded quantity using a fractional logistic regression. It retains unsuccessful offers and uses every eligible advertised month. Opening-rent fits use the first signed rent within twelve months among successful spells. Realized first-year cash includes all rent actually collected on the unit, even if it disappears and later returns.
 
@@ -62,9 +56,6 @@ The four additional runs keep the opening markup at zero and the monthly cut at 
 
 Refit the coefficient vector supplied by the standard city presets with
 
-```sh
-.venv/bin/python analysis/local_landlord_forecasts/fit_opening_hazard.py save/joint_calibration_20261123T152352_376950Z
-```
 
 Each training row is a freely priced listing-month. The binary outcome is
 whether the first freely priced lease started in that month. Fits include
@@ -89,10 +80,6 @@ over the life of a new listing.
 
 Reproduce the backtest on the two-seed immigration sweep from the repository root.
 
-```sh
-.venv/bin/python analysis/local_landlord_forecasts/listing_vacancy_heuristic.py \
-  save/seed_sweep_20261130T130750_197488Z --train-seed 73129 --test-seed 95843
-```
 
 The candidate is an opening-price heuristic. For each unit, take the median asking rent
 `M` among visible competing listings within one quality point in the same neighborhood.
