@@ -85,6 +85,8 @@ class NeighborhoodPricing:
         return self.samples[key]
 
     def expected_assessment(self, city, apartment, quality, share):
+        if share == 0:
+            return 0.
         key = (apartment.owner_id, apartment.neighborhood_id)
         if key not in self.assessment_samples:
             contracts = self.active_contracts.get(apartment.neighborhood_id, [])

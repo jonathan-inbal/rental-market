@@ -7,7 +7,7 @@ from .decisions.valuation import annuity_factor
 import hashlib
 import math
 import numpy as np
-from .maintenance import cost_at_quality, cost_with_inflated_base
+from .maintenance import cost_at_quality, cost_with_inflated_base, expected_construction_tax
 
 
 def initialize_renovation_timing(city, economy, seed):
@@ -91,6 +91,10 @@ class RenovationOption:
     comparison_alternative: str | None = None
     baseline_outside_use_pv: float = 0.
     project_outside_use_pv: float = 0.
+    pre_renovation_ask: float | None = None
+    construction_tax_pv: float = 0.
+    expected_move_in_months: float | None = None
+    relet_forecast_rounds: int | None = None
 
 
 def full_renovation_cost(target, economy):
@@ -112,12 +116,13 @@ def possible_projects(unit, economy):
     fixed = economy.renovation_cost_rule == "fixed"
     costs = (economy.renovation_fixed_costs if fixed else
              [multiple * unit.last_rent for multiple in economy.renovation_rent_multipliers])
-    for gain, cost, duration in zip(economy.renovation_quality_gains, costs, economy.renovation_durations, strict=True):
-        if economy.maximum_quality is None or unit.quality + gain <= economy.maximum_quality:
-            yield Project(gain, cost, duration, economy.renovation_horizon_months, None)
+    if not unit.requires_full_renovation and not (economy.conversion_only_reserves and unit.state == "reserve"):
+        for gain, cost, duration in zip(economy.renovation_quality_gains, costs, economy.renovation_durations, strict=True):
+            if economy.maximum_quality is None or unit.quality + gain <= economy.maximum_quality:
+                yield Project(gain, cost, duration, economy.renovation_horizon_months, None)
     if fixed:
         for target in range(economy.full_renovation_min_quality, economy.full_renovation_max_quality + 1):
-            if target <= unit.quality or (economy.maximum_quality is not None and target > economy.maximum_quality):
+            if target <= unit.quality or not unit.rentable_at(target) or (economy.maximum_quality is not None and target > economy.maximum_quality):
                 continue
             cost = full_renovation_cost(target, economy)
             yield Project(target-unit.quality, cost, economy.full_renovation_duration, economy.full_renovation_horizon_months, target)
@@ -149,6 +154,24 @@ def _discounted_margin(margin, rate, delay, months):
     return value / (1 + rate)**delay
 
 
+def _construction_bills(city, unit, economy, duration, notice, *, assessment=None, review=None):
+    """Fixed upkeep and tax PV for the simpler comparable-rent appraisal rules."""
+    rule = economy.renovation_operating_cost_rule
+    if rule == "none":
+        return 0., 0.
+    if rule == "tax_only":
+        tax = expected_construction_tax(city, unit, economy.tax_rate, notice)
+        return 0., _discounted_margin(tax, economy.monthly_discount_rate, notice, duration)
+    v, growth = economy.monthly_discount_factor, 1 + economy.monthly_inflation_rate
+    base = unit.operating_cost - unit.maintenance_rent_surcharge
+    fixed = tax = 0.
+    for t in range(duration):
+        discount = v**(1 + notice + t)
+        fixed += discount * base * growth**(notice + t)
+        tax += discount * (assessment if review is not None and t >= review else unit.maintenance_rent_surcharge)
+    return fixed, tax
+
+
 def renovation_reference_rents(city, economy):
     samples = {}
     for record in [*city.initial_market_rents,*city.rental_history]:
@@ -166,13 +189,15 @@ def renovation_reference_rents(city, economy):
 
 
 def renovation_options(city, apartment, economy, policy, references=None, *, renewal_quote=None, stays_withdrawn=False,
-                       appraisal=None, committed_units=None, audit=None):
-    """Value each cash-funded upgrade against renting at the unit's current quality."""
+                       appraisal=None, committed_units=None, audit=None, portfolio=None):
+    """Value cash-funded improvements against the alternatives available in the unit's current state."""
     a, e = apartment, economy
     if a.is_reserve and not a.on_market and e.renovation_cost_rule != "fixed":
         return []
     if not e.renovation_enabled or a.renovation_end_month is not None:
         return []
+    if a.requires_full_renovation and e.renovation_cost_rule != "fixed":
+        return []  # The historical rent-multiple menu contains only incremental repairs.
     occupied = a.id in city.leases
     notice = int(occupied and e.renewal_timing == "notice_and_expiry")
     if a.id in city.renovation_notices or (e.renovation_cost_rule != "fixed" and
@@ -190,6 +215,9 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
         return []
     if e.renovation_evidence == "shared_profit":
         if a.withdrawn_month == city.month and e.renovation_cost_rule != "fixed":
+            return []
+        if portfolio is not None:
+            portfolio.append((a, notice))
             return []
         return appraisal.projects(a, notice=notice, audit=audit)
     if e.renovation_evidence == "owner_comparables":
@@ -241,10 +269,13 @@ def renovation_options(city, apartment, economy, policy, references=None, *, ren
             foregone_rent_pv = a.last_rent*factor
         pv /= (1+rate)**notice
         foregone_rent_pv /= (1+rate)**notice
+        construction_upkeep, construction_tax = _construction_bills(city, a, e, duration, notice)
+        pv -= construction_upkeep + construction_tax
         npv = pv-cost/(1+rate)**notice-foregone_rent_pv
         if npv > 0:
             options.append(RenovationOption(gain, duration, cost, rent, maintenance,
-                                            baseline, monthly_gain, pv, foregone_rent_pv, npv))
+                                            baseline, monthly_gain, pv, foregone_rent_pv, npv,
+                                            construction_upkeep_pv=construction_upkeep, construction_tax_pv=construction_tax))
     return options
 
 
@@ -267,7 +298,7 @@ def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, st
                  and abs(record.quality - quality) <= pricing.config.comparable_quality_band]
         lag = math.floor(mean(waits) + .5) if waits else economy.renovation_relet_prior_months
         fixed = cost_at_quality(unit, quality, economy) - old_surcharge
-        tax = pricing.expected_assessment(city, unit, quality, economy.maintenance_rent_share)
+        tax = pricing.expected_assessment(city, unit, quality, economy.tax_rate)
         return rent, lag, fixed, tax
 
     base_rent, base_wait, base_cost, base_tax = forecasts(unit.quality)
@@ -315,8 +346,13 @@ def owner_project_values(city, unit, economy, policy, pricing, renewal_quote, st
                         for t in range(tail))
         terminal = _discounted_margin(gain_net, rate, tail, remaining_months)
         notice_discount = (1+rate)**-notice
-        npv = (transient + terminal - cost) * notice_discount
+        construction_upkeep, construction_tax = _construction_bills(city, unit, economy, duration, notice,
+                                                                     assessment=base_tax, review=review)
+        construction_bills = construction_upkeep + construction_tax
+        npv = (transient + terminal - cost) * notice_discount - construction_bills
         if npv > 0:
             projects.append(RenovationOption(gain, duration, cost, rent, fixed+tax, baseline,
-                            gain_net, (transient+terminal+loss)*notice_discount, loss*notice_discount, npv, lag, base_wait))
+                            gain_net, (transient+terminal+loss)*notice_discount-construction_bills,
+                            loss*notice_discount, npv, lag, base_wait,
+                            construction_upkeep_pv=construction_upkeep, construction_tax_pv=construction_tax))
     return projects

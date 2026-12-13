@@ -13,28 +13,27 @@ The [computational performance audit](docs/performance.md) traces the monthly ca
 
 ## Install and run
 
-The current baseline starts listings at twice quality-scaled base
-maintenance, using a $200 base parameter. Month-zero initialization selects 720 households that choose the city over the
-suburbs, using the same candidate distributions as later immigration. Opening quotes stay fixed. Each applicant sees 40 randomly sampled vacancies, or all vacancies if fewer remain. The city fills 80% of its 900 opening rentals. After initialization, searches use the tenant’s information-score fraction of available listings, which can exceed 40. Price markdowns occur
+Month-zero asking targets start at twice the original stock’s mean fixed upkeep, plus $50 per condition point above or below its mean condition. The upkeep schedule uses a $200 base parameter. Month-zero initialization selects 630 households that choose the city over the
+suburbs, using the same candidate distributions as later immigration. Opening quotes stay fixed. Each applicant sees 40 randomly sampled vacancies, or all vacancies if fewer remain. The city fills 70% of its 900 opening rentals. After initialization, searches use the tenant’s information-score fraction of available listings, which can exceed 40. Price markdowns occur
 during simulated months. The current baseline uses constant dollars: maintenance inflation, automatic base
 income growth and stabilized annual rent increases are all zero. It starts with
-900 opening rentals plus 900 units in an alternative use, with 100 of each in
+900 opening rentals plus 900 dormant condition-0 units, with 100 of each in
 each of nine neighborhoods, 90 landlords and a 360-month horizon.
 The seeded initialization randomly assigns ten units per landlord through
 `run.units_per_landlord`. If needed, a final landlord holds the leftover units.
-Each landlord also holds ten randomly assigned reserve rights. A unit first enters
-when direct listing or a cash-funded renovation is worth at least as much as keeping the unit in its alternative use, with a strictly positive incremental gain required for renovation. The single-run TOML uses 10% annual potential immigration and adaptive vacancy beliefs. [Reserve supply](docs/model.md#reserve-supply)
+Each landlord also holds ten randomly assigned reserve rights. A condition-0 reserve first enters through a cash-funded full renovation with positive net present value over 240 months. Remaining dormant is worth $0. The single-run TOML uses 10% annual potential immigration and adaptive vacancy beliefs. [Reserve supply](docs/model.md#reserve-supply)
 
 `economy.monthly_nonhousing_expenses = 300.0` sets the fixed monthly expense
 per household. Spending utility uses the income left after paying rent and
 that expense, and affordability requires positive spending.
 
-After initial matching, maintenance adds 15% of the mean rent on active leases
-in the same neighborhood within one quality point. Both stabilized and
-unregulated rents enter this mean. Set `economy.maintenance_rent_share` for
-the percentage and `economy.maintenance_rent_review_years` for the interval
-(default one year). The surcharge stays fixed between reviews. A unit without
-comparable leases retains its previous surcharge, or starts at zero.
+The optional rent-based tax defaults to `economy.tax_rate = 0.0`. For active rentals at a positive rate,
+monthly tax equals the rate times the mean monthly rent on active leases in the
+same neighborhood within one condition point. Both stabilized and unregulated
+rents enter the mean. The tax is assessed after initial matching and every
+`economy.maintenance_rent_review_years` thereafter (default one year). Between
+reviews the bill is fixed. If comparable leases are unavailable at review, the
+previous assessment carries forward, initially zero. During renovation, fixed upkeep is zero and the monthly tax is the rate times that unit’s last rent actually charged. A never-let reserve owes zero.
 
 Run the default five-policy comparison from the repository root using the project environment.
 
@@ -42,7 +41,7 @@ Run the default five-policy comparison from the repository root using the projec
 .venv/bin/python scripts/run_experiments.py
 ```
 
-The default test uses 900 opening rentals, 900 reserves, 720 resident households, 90 landlords, 7% annual potential immigration and 360 months. It uses seed 73129 and the adaptive landlord vacancy rule.
+The default test uses 900 opening rentals, 900 reserves, 630 resident households, 90 landlords, 7% annual potential immigration and 360 months. It uses seed 73129 and the adaptive landlord vacancy rule.
 
 | Scenario ID | Initially stabilized | Buyouts | At vacancy |
 |---|---:|---|---|
@@ -78,17 +77,19 @@ For a comparison of two independently drawn populations across immigration rates
 python scripts/run_seed_sweep.py --seeds 73129 95843 --immigration-rates .03 .05 .07 .09 .11 .13 --months 360
 ```
 
-Each seed redraws the opening applicant demographics and incomes and controls simulation randomness. All rates and policies for that seed use the same opening households and leases. Each four-policy batch saves the standard histories, welfare accounts, and graphs. The timestamped sweep folder adds a 48-run summary for this grid and a paired CSV showing both outcomes and their difference. The CSV reports occupancy differences in percentage points. The chart shows the percentage change in each outcome relative to the first seed, with N/A for a zero baseline. Occupancy uses admitted rental stock. Welfare sums the reporting period.
+Each seed redraws the opening applicant demographics and incomes and controls simulation randomness. All rates and policies for that seed use the same opening households and leases. Each default five-policy batch saves the standard histories, welfare accounts, and graphs. The timestamped sweep folder adds a 60-run summary for the default two-seed, six-rate grid and a paired CSV showing both outcomes and their difference. The CSV reports occupancy differences in percentage points. The chart shows the percentage change in each outcome relative to the first seed, with N/A for a zero baseline. Occupancy uses admitted rental stock. Welfare sums the reporting period.
 
 For variation across 15 random seeds at 7% immigration, use `python scripts/run_seed_sweep.py --random-seeds 15 --buyout-vs-market --months 360 --immigration-rates .07 --parallel-batches 3 --workers 2`. This pairs the free-market and 100%-stabilized buyout policies within each seed. The seed list is saved in `sweep.json` and can be supplied again with `--seeds`. The seed comparison figures use one grid with policies on rows and outcomes on columns. When a sweep includes multiple immigration rates, each policy has one row per rate. Each cell in `seed_variation.png` shows 100 times the sample standard deviation divided by the arithmetic mean across seeds for that policy and rate. The companion CSV includes the mean, sample standard deviation, seed count, and percentage for all four metrics.
 
-Two-seed four-policy sweeps also save two CSVs for the final 120 months, restricted to months after the settling period. Each has one row per policy and immigration rate, with both seeds and their equal-weight average. The welfare table sums monthly consumer surplus, producer surplus, and their total. The housing table averages monthly occupied contract rent, available listings as a percentage of occupied units plus available listings, and the mean quality of all admitted rental units. Each month has equal weight.
+Two-seed policy sweeps also save two CSVs for the final 120 months, restricted to months after the settling period. Each has one row per policy and immigration rate, with both seeds and their equal-weight average. The welfare table sums monthly consumer surplus, producer surplus, and their total. The housing table averages monthly occupied contract rent, available listings as a percentage of occupied units plus available listings, and the mean quality of all admitted rental units. Each month has equal weight.
 
 The sweep also saves a stacked surplus chart in PNG and PDF. Each policy has one bar per annual immigration rate. The two colors show consumer and producer surplus averaged across seeds, and the labels give their sum in millions of dollars. To redraw the chart from a saved table, run `python scripts/plot_sweep_surplus.py path/to/welfare_months_241_360.csv`.
 
 The same folder contains `average_rent_months_FIRST_LAST.png` and its PDF. Each line shows one policy’s mean monthly rent on occupied leases across immigration rates, averaged over the final 120 months and both seeds. The free-market scatter plot (`free_market_rent_vs_vacancy_months_FIRST_LAST.png` and PDF) shows one rent–vacancy pair per seed-month and a diamond at the mean for each immigration rate. Vacancy counts unoccupied units currently offered at a posted asking rent. Withdrawn, renovating, reserved and otherwise unavailable units are excluded. Its companion CSV contains the plotted monthly observations.
 
 For a single-policy 3D welfare surface, run `python scripts/run_welfare_surface.py --scenario buyout_reset --seed 73129 --information-scores .2 .4 .6 .8 --immigration-rates .05 .07 .09 .11 --surplus-window 241 360`. Use `--config` to select the applicant population. The runner assigns the same fixed information score to both roles and reuses the opening city at all immigration rates for that score. Each point sums the standard consumer and producer surplus accounts over the selected months. A timestamped folder contains the full runs, plotted values in `welfare_surface.csv`, and the surface in PNG and PDF. Use `--report-only FOLDER` to regenerate it from the saved runs.
+
+For the three-policy welfare response surface, use `python scripts/run_parametric_study.py --workers 10`. Add `--dry-run` to preview its 60 conditions. The preset crosses 5–9% immigration with four shared information scores and plots one surface per policy for months 121–360. [Study settings and outputs](docs/policy-sweep.md#three-policy-welfare-response-surface)
 
 The immigration and information sweep uses the same five policies, coverage, city and seed as the standard comparison. The default grid contains 80 runs across four annual immigration rates (1%, 3%, 5%, 7%) and four common tenant and landlord information scores (25%, 50%, 75%, 100%).
 
@@ -112,6 +113,17 @@ housing valuation and buyout receipt are available as separate columns in
 
 The single-run TOML uses `run.initial_stabilized_share = 0.50`. The comparison preset overrides coverage by policy as shown above. Each comparison saves a settings manifest, one run folder per policy and replication, a summary and comparison plots. Discounting uses a 7% effective annual real rate.
 
+The standard comparison saves `plots/condition_by_stock_comparison` as a PNG,
+PDF and CSV. It shows physical condition across policies for the original rental
+stock, occupied homes and admitted reserves. Each policy folder also reports
+renovation starts and spending by regulation status across the admitted stock.
+The reserve admissions figure shows new admissions each month, total admissions
+since the start, and the current physical condition of those apartments together.
+The rent-by-quality figure shows the mean monthly contract rent tenants paid at
+each condition level over the reporting period. Both figures appear for each
+policy and for the combined comparison.
+[Reporting definitions](docs/model.md#longitudinal-reporting)
+
 Python **3.11 or newer** is required. Unzip this folder, then open a terminal inside it.
 
 ```bash
@@ -123,6 +135,8 @@ python scripts/run_experiments.py
 
 On Windows PowerShell, use `py -3 -m venv .venv`, then
 `.venv\Scripts\Activate.ps1` in place of the first two commands.
+
+On an Apple silicon Mac, `python -m pip install -e '.[metal]'` also enables GPU assistance for large matched-household welfare reports. The standard comparison and sweep select it automatically. Set `RENTAL_ABM_METAL=off` to use CPU reporting. The ordinary installation builds the double-precision landlord lease calendar when a C compiler is available and uses Python and NumPy otherwise. [Performance measurements](docs/performance.md)
 
 To compare all five policies using the demonstration city's parameters, run
 
@@ -243,6 +257,9 @@ save/<timestamp>_<scenario>_seed<seed>/
     ├── neighborhood_age_composition.*  # PNG, PDF, CSV
     ├── commute_map.*                   # PNG, PDF
     ├── renovations_by_unit_type.*      # PNG, PDF, CSV
+    ├── condition_by_stock.*            # original rentals, occupied homes, admitted reserves
+    ├── reserve_admissions_and_condition.*  # monthly and cumulative admissions, current condition
+    ├── rent_by_quality.*               # occupied contract rent by condition band
     └── resident_income.*               # PNG, PDF, CSV
 ```
 
@@ -263,7 +280,7 @@ and retain prior data and the error traceback. This supports diagnosis and repla
 it does **not** implement resuming from an interrupted month. A hard process kill can
 leave the manifest `running`; `last_completed_month` identifies the last checkpoint.
 
-To reproduce a run from its archived data and effective settings:
+To run the current implementation with a saved opening city and its settings, use the replay command.
 
 ```bash
 python scripts/run_simulation.py --replay PATH_TO_SAVED_POLICY_RUN
@@ -275,8 +292,7 @@ are retained as source material; the saved initial state is authoritative. Older
 archives without an initial-state file fall back to their archived CSV inputs.
 Replay is a fresh run from month zero, not continuation from a checkpoint.
 
-This starts a new run; it never edits the archived one. For identical numeric results,
-use the same package code and dependency versions recorded in its manifest.
+Replay writes a fresh run folder. Current code clears the superseded profit share when loading a condition-0 conversion reserve. To reproduce historical decisions exactly, use the archived source in `source_code/` and the dependencies recorded in the run manifest.
 
 ## Change the experiment
 
@@ -309,14 +325,14 @@ counts range from 0 through the apartment count. Empty CSVs retain their headers
 so empty cities run and replay normally. With no apartments, vacancy rate is missing
 rather than dividing by zero. Future entrants default to **zero**; explicitly set
 `--entries-per-month` to add them beyond the initial population. The default number of initial
-households is 80% of the apartment count when neither population flag is supplied;
+households is 70% of the apartment count when neither population flag is supplied;
 actual occupancy is determined by month-zero matching.
 
-After month zero, landlords sample distinct local listings advertised in the previous twelve months. Each listing contributes its lowest public ask. Quality determines which of ten ordered price buckets supplies the opening rent. The landlord takes its mean, adjusts for current local listing ages, and applies the legal limits, cost floor and 120%-of-bucket-mean ceiling. The landlord values this price over 36 months including initial vacancy, later lease expiries and reletting. Investment forecasts use the unit’s scheduled wear and the resulting upkeep and successor rent. Withdrawn units cost $100 a month. Never-admitted reserve rights carry no cash charge. A $1,000 ask stays at $1,000 for rounds 1–6, falls to $900 for rounds 7–12 and to $855 from round 13, if feasible. On renewal, discount the lower of the replacement ask and its equivalent monthly rent by 5%, then apply the current-rent floor and legal cap. [Opening quote calculation](docs/model.md#opening-vacancy-quotes)
+After month zero, landlords build asking and achieved-rent curves from local apartments grouped by observed physical condition. They compare feasible quotes by expected 36-month operating profit, including later vacancy spells, markdowns and withdrawal. Investment forecasts use the unit’s scheduled wear and the resulting upkeep and successor rent. Withdrawn units cost $100 a month. Never-admitted reserve rights carry no cash charge. A $1,000 ask stays at $1,000 for rounds 1–6, falls to $900 for rounds 7–12 and to $855 from round 13, if feasible. On renewal, discount the lower of the replacement ask and its equivalent monthly rent by 5%, then apply the current-rent floor and legal cap. [Opening quote calculation](docs/model.md#opening-vacancy-quotes)
 
 `--help` lists all generator parameters. It refuses to overwrite a nonempty folder.
 `--min-quality` and `--max-quality` set the uniform quality draw bounds (default
-3–7). The standard city uses banded maintenance. A $200 base gives $450 monthly fixed upkeep for qualities above 3 through 7. Upkeep rises to $495 at quality 3, $1,000 at quality 1, and $700 at quality 10. Opening quotes are twice fixed upkeep before the local rent assessment. Nearly all generated starting units consequently have the same $900 opening proposal. Inputs with a maintenance base are repriced for the configured rule at initialization. Inputs without a base anchor upkeep at their supplied quality and cost.
+3–7). Quality measures physical condition from 0 to 10. A condition below 1 requires a full renovation before anyone can rent the unit. With the standard $200 base, monthly fixed upkeep is $1,631.25 at condition 0, $1,000 at 1, $495 at 3, and $450 just above 3 through 4. From 4 through 10 it falls linearly to $400. Month-zero rents start from twice the original stock’s mean fixed upkeep. Each condition point above or below the stock’s mean adds or subtracts $50 per month (`run.initial_rent_condition_premium`). In the standard city the targets at conditions 3 and 7 are $775.66 and $975.66. Every fresh listing draws its posted ask uniformly within ±5% of its target, subject to its floor and cap. Set `pricing.opening_listing_error_rate` to control the spread. Inputs with a maintenance base are repriced for the configured rule at initialization. Inputs without a base anchor upkeep at their supplied quality and cost.
 
 The standard tenant quality term has diminishing returns and a household-specific neutral point. The central quality is 2.5 at the opening mean income, 4 at the 95th percentile and 5 at the 99th percentile, before adding the household’s persistent taste offset. [Quality preferences and cost equations](docs/model.md#preferences-and-spending)
 
@@ -324,9 +340,11 @@ New cities contain no random initial assignments. Households
 choose affordable housing during month-zero matching, without changing their incomes
 or the quoted rents to force a match.
 
+Dormant reserves are appraised in a single batch in months 1, 13, 25 and so on. Each owner uses their private local evidence to price the renovation targets. Each month they fund the highest incremental-NPV projects their cash can cover, using the saved reserve estimates and current appraisals for admitted stock. [Reserve appraisal and funding](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
+
 After twelve complete vacant months, landlords in every policy review the expected time to first rent payment each month. They withdraw if the expected additional wait exceeds six months. The default forecast uses up to 36 completed months of the apartment’s own listing outcomes at its current quality and 12 months of visible neighborhood outcomes. Renovation uses comparable outcomes at the proposed quality and feasible rent. Landlords compare the discounted value of each project with their best available alternative. The forecast, valuation and decision rules each have a configuration switch. [Decision rules](docs/landlord-profit.md#investment-withdrawal-and-re-entry) · [Extension guide](docs/extending.md)
 
-Each withdrawal draws a cooldown uniformly from 6 through 18 whole months, set by `pricing.withdrawal_cooldown_months = [6, 18]`. A unit withdrawn in month 20 can first qualify for relisting or renovation in its assigned month between 26 and 38. A reserve unit faces this clock only after it has entered rental use and then withdrawn.
+Each withdrawal draws a cooldown uniformly from 6 through 18 whole months, set by `pricing.withdrawal_cooldown_months = [6, 18]`. A unit withdrawn in month 20 can first qualify for relisting or renovation in its assigned month between 26 and 38. The 900 standard reserves start at condition 0. Owners compare keeping a reserve dormant with paying for a full renovation to condition 4–10. At construction start the unit joins admitted stock. All renovations suspend fixed upkeep for the construction months. A converted reserve becomes eligible for listing eight months later, when upkeep resumes at its completed condition. A later withdrawal starts the usual cooldown.
 
 `monthly.csv` reports withdrawn_count, active_apartment_count, market_vacancy_count
 and market_vacancy_rate separately. The original apartment_count, vacancy_count and

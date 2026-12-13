@@ -9,17 +9,24 @@ data_dir = "../data/demo"
 save_dir = "../save"
 
 [economy]
+reserve_appraisal_interval_months = 12
+investment_priority = "net_present_value"
+housing_forecast_rule = "lease_term"
+tenant_aging_enabled = false
+lifecycle_enabled = false
+require_full_renovation_below_minimum = false # Legacy input city contains leases on the older condition scale.
 maintenance_cost_model = "affine"
 quality_utility_rule = "log_premium"
 neighborhood_attachment_max_bonus = 0.0 # Historical demonstration
 renewal_timing = "advance" # Historical demonstration
 renovation_horizon_months = 240 # legacy demonstration uses post-construction months
 suburbs_occupancy_base = "all_units"
-suburbs_rent_index = "active_market_rents"
+suburbs_rent_index = "vacancy_listings"
 monthly_nonhousing_expenses = 0.0 # Preserve the legacy demonstration.
 income_reference_mode = "current"
 surplus_utility_reference = "zero"
-maintenance_rent_share = 0.0 # Preserve the legacy demonstration.
+tax_rate = 0.0 # Preserve the legacy demonstration.
+renovation_operating_cost_rule = "tax_only" # During works, tax uses the unit's most recently charged rent.
 randomize_initial_degradation_timing = false
 randomize_initial_renovation_timing = true
 inflation_rate = 0.03 # effective annual maintenance inflation (3%)

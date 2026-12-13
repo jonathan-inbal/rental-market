@@ -73,6 +73,22 @@ class OpeningRentTests(unittest.TestCase):
         self.assertEqual(u.listing_start_month, 15)
         self.assertIsNotNone(u.opening_expected_wait)
 
+    def test_opening_error_is_included_in_the_discounted_wait_and_receipts(self):
+        cfg = configuration(grid_min_multiplier=1., grid_max_multiplier=1., opening_listing_error_rate=.05)
+        sim = Simulation(cfg)
+        sim.city.month = 10
+        u = sim.city.apartments["A6"]
+        u.last_listing_month = u.listing_start_month = None
+        u.last_rent, u.operating_cost = 1000., 100.
+        sim._price_vacancies({})
+        event = next(e for e in sim.events if e["event"] == "listing_priced" and e["apartment_id"] == u.id)
+        self.assertEqual(event["opening_quote_before_error"], 1000.)
+        self.assertEqual(event["opening_quote"], u.asking_rent)
+        wait = 2.4 * (u.asking_rent / 1000.)**3
+        self.assertAlmostEqual(u.opening_expected_wait, wait)
+        tail = discount_schedule(cfg.pricing.opening_horizon_months, cfg.economy.monthly_discount_rate)
+        self.assertAlmostEqual(event["opening_rent_receipts_pv"], rent_receipts_pv(u.asking_rent, wait, tail))
+
     def test_caps_zero_references_and_cost_floor_are_valued_at_executable_price(self):
         cfg = configuration(grid_min_multiplier=1., grid_max_multiplier=1.)
         for base, cost, floor, cap, expected in [(1000., 100., 120., 500., 500.),

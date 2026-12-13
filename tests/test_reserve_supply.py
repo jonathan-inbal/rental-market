@@ -13,7 +13,7 @@ from rental_abm.transactions import TransactionError
 
 
 def reserve_config(scenario="free_market"):
-    cfg = config(scenario, annual_cap=0., renewal_timing="expiry", landlord_information_rule="uniform",
+    cfg = config(scenario, annual_cap=0., renewal_timing="expiry", reserve_initial_quality=None, landlord_information_rule="uniform",
                  landlord_information_min=1., landlord_information_max=1.)
     return replace(cfg, run=replace(cfg.run, reserve_units_per_initial_unit=1),
                    components=replace(cfg.components, pricing="neighborhood_comparables"),

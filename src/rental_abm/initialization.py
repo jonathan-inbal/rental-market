@@ -7,6 +7,7 @@ from .decisions import CONSUMPTION_RULES
 from .entities import (Tenant, Landlord, Apartment, Neighborhood, Lease, City,
                        BuyoutIncomeStream, PendingBuyout, PendingMove, RenovationNotice, RentalRecord, OutsideBenchmark, PostedRent, ExpiryOutcome)
 from .maintenance import quality_factor
+from .initial_rents import initial_unit_rents
 
 INPUT_FILES = ("tenants.csv", "landlords.csv", "apartments.csv", "neighborhoods.csv")
 
@@ -75,9 +76,32 @@ def assign_ownership(city, units_per_landlord, seed):
     city.landlords = {owner.id: owner for owner in owners}
 
 
+def apply_rental_quality_floor(city, floor):
+    """Apply the resolved rule to supplied stock without breaking an existing commitment."""
+    reserved = city.reserved_ids()
+    for unit in city.apartments.values():
+        if unit.quality > 0 and unit.quality >= floor:
+            continue
+        if unit.id in city.leases or unit.id in reserved:
+            raise ValueError(f"{unit.id} has a lease or reservation below the configured rental quality floor")
+        if unit.renovation_end_month is not None and (
+                unit.renovation_target is None or unit.renovation_target < floor or unit.renovation_target <= 0):
+            raise ValueError(f"{unit.id} requires a full renovation to habitable condition")
+    for unit in city.physical_units():
+        unit.minimum_rental_quality = floor
+        if (unit.requires_full_renovation and unit.id in city.apartments
+                and unit.renovation_end_month is None and not unit.withdrawn):
+            unit.withdrawn = True
+            unit.earliest_reentry_month = 0  # A pre-existing defect has no vacancy cooldown.
+            unit.asking_rent = 0.
+
+
 def load_city(cfg, *, consumption=None):
     if cfg.run.initial_state_path:
-        return load_initial_state(cfg.run.initial_state_path)
+        from .reserve import prepare_conversion_reserves
+        city = load_initial_state(cfg.run.initial_state_path, rental_quality_floor=cfg.economy.rental_quality_floor)
+        prepare_conversion_reserves(city, cfg)
+        return city
     folder = Path(cfg.run.data_dir)
     neighborhoods = unique(Neighborhood(r["id"], float(r["reference_rent"]),
                                          json.loads(r["attributes"]),
@@ -91,6 +115,7 @@ def load_city(cfg, *, consumption=None):
                                   float(r["quality"]), float(r["operating_cost"]),
                                   flag(r["stabilized"]), float(r["last_rent"]),
                                   int(r["next_review_month"]),
+                                  last_charged_rent=float(r["last_charged_rent"]) if r.get("last_charged_rent") else None,
                                   maintenance_base_cost=float(r["maintenance_base_cost"]) if r.get("maintenance_base_cost") else None,
                                   initial_renovation_eligible_month=int(r["initial_renovation_eligible_month"])
                                   if r.get("initial_renovation_eligible_month") else None,
@@ -127,22 +152,27 @@ def load_city(cfg, *, consumption=None):
         if a.maintenance_base_cost is not None:
             if not math.isfinite(a.maintenance_base_cost) or a.maintenance_base_cost < 0:
                 raise ValueError(f"Invalid maintenance base: {a.id}")
-            if cfg.economy.maintenance_cost_model in ("affine", "banded"):
+            if cfg.economy.maintenance_cost_model != "input_linear":
                 a.operating_cost = a.maintenance_base_cost*quality_factor(a.quality,cfg.economy)
         if a.owner_id not in landlords or a.neighborhood_id not in neighborhoods:
             raise ValueError(f"Invalid owner or neighborhood: {a.id}")
         if not all(math.isfinite(x) for x in (a.quality, a.last_rent, a.operating_cost)):
             raise ValueError(f"Nonfinite apartment input: {a.id}")
-        if a.quality <= 0 or a.last_rent < 0 or a.operating_cost < 0 or a.next_review_month < 1:
+        if a.quality < 0 or a.last_rent < 0 or a.operating_cost < 0 or a.next_review_month < 1:
             raise ValueError(f"Invalid apartment input: {a.id}")
-        # An empty synthetic opening market has an opening quote, not a prior contract.
-        multiple = cfg.run.initial_rent_maintenance_multiplier
-        if (cfg.run.initialization == "matching" and multiple is not None and
-                (cfg.economy.maintenance_cost_model == "banded" or cfg.economy.renovation_cost_rule == "fixed")):
-            a.last_rent = multiple * a.operating_cost
+        if a.last_charged_rent is not None and not 0 <= a.last_charged_rent < math.inf:
+            raise ValueError(f"Invalid last charged rent: {a.id}")
         landlords[a.owner_id].apartment_ids.append(a.id)
         if cfg.run.initialization == "matching":
             a.available_from = 0
+    apply_rental_quality_floor(city, cfg.economy.rental_quality_floor)
+    # In a synthetic empty city, last_rent seeds the first perpetual-policy ceiling.
+    # Compute it after repricing the whole stock's upkeep and before the first posting.
+    if (cfg.run.initialization == "matching" and
+            (cfg.run.initial_rent_mode == "condition_premium" or
+             cfg.economy.maintenance_cost_model in ("condition", "banded") or cfg.economy.renovation_cost_rule == "fixed")):
+        for unit_id, target in initial_unit_rents(apartments, cfg.run).items():
+            apartments[unit_id].last_rent = target
     if cfg.run.units_per_landlord is not None:
         assign_ownership(city, cfg.run.units_per_landlord, cfg.run.seed)
     if consumption is None:
@@ -167,6 +197,8 @@ def load_city(cfg, *, consumption=None):
             if t.arrival_month != 0 or t.apartment_id not in apartments or t.apartment_id in city.leases:
                 raise ValueError(f"Invalid/duplicate initial occupancy: {t.id}")
             a = apartments[t.apartment_id]
+            if a.requires_full_renovation:
+                raise ValueError(f"Initial lease in {a.id} requires a full renovation first")
             if consumption(t.income_at(0), a.last_rent) <= 0:
                 raise ValueError(f"Initial current-month consumption must be positive: {t.id}")
             t.status = "resident"
@@ -181,11 +213,12 @@ def load_city(cfg, *, consumption=None):
     return city
 
 
-def load_initial_state(path):
+def load_initial_state(path, *, rental_quality_floor=None):
     """Restore the actual month-zero state, including custom cities and streams."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if raw["month"] != 0:
         raise ValueError("Replay requires a month-zero initial state, not a checkpoint")
+    from .reserve_appraisal import ReserveSchedule
     def restore_tenant(record):
         record = dict(record)
         record.pop("preference_base_income", None)
@@ -200,8 +233,9 @@ def load_initial_state(path):
     city = City(
         tenants=tenants,
         landlords={k: Landlord(**v) for k, v in raw["landlords"].items()},
-        apartments={k: Apartment(**v) for k, v in raw["apartments"].items()},
-        reserve_apartments={k: Apartment(**v) for k, v in raw.get("reserve_apartments", {}).items()},
+        apartments={k: Apartment(**{"minimum_rental_quality": 0., **v}) for k, v in raw["apartments"].items()},
+        reserve_apartments={k: Apartment(**{"minimum_rental_quality": 0., **v}) for k, v in raw.get("reserve_apartments", {}).items()},
+        reserve_appraisal=ReserveSchedule.from_snapshot(raw["reserve_appraisal"]) if raw.get("reserve_appraisal") else None,
         neighborhoods={k: Neighborhood(**v) for k, v in raw["neighborhoods"].items()},
         renovation_notices={k: RenovationNotice(**v) for k, v in raw.get("renovation_notices", {}).items()},
         leases={k: Lease(**v) for k, v in raw["leases"].items()},
@@ -211,6 +245,7 @@ def load_initial_state(path):
         renewal_history=[RentalRecord(**v) for v in raw.get("renewal_history", [])],
         expiry_history=[ExpiryOutcome(**v) for v in raw.get("expiry_history", [])],
         initial_market_rents=[RentalRecord(**v) for v in raw.get("initial_market_rents",[])],
+        opening_stock_basis=tuple(raw["opening_stock_basis"]) if raw.get("opening_stock_basis") else None,
         posted_rents={int(month): {aid: PostedRent(**record) for aid, record in records.items()}
                       for month, records in raw.get("posted_rents", {}).items()},
         initialization_complete=raw.get("initialization_complete", True),
@@ -237,6 +272,8 @@ def load_initial_state(path):
         suburbs_pricing_median=raw.get("suburbs_pricing_median"),
         suburbs_pricing_ratio=raw.get("suburbs_pricing_ratio"),
         suburbs_median_source=raw.get("suburbs_median_source"),
+        suburbs_reference_count=raw.get("suburbs_reference_count", 0),
+        suburbs_last_listing_month=raw.get("suburbs_last_listing_month"),
         income_price_index=raw.get("income_price_index", 1.0),
         coethnic_reference_locations=raw.get("coethnic_reference_locations", {}),
         month=0)
@@ -247,5 +284,7 @@ def load_initial_state(path):
                 unit = city.apartments[event["apartment_id"]]
                 city.posted_rents.setdefault(0, {})[unit.id] = PostedRent(
                     0, unit.id, unit.neighborhood_id, event["asking_rent"], unit.quality, listing_start_month=0)
+    if rental_quality_floor is not None:
+        apply_rental_quality_floor(city, rental_quality_floor)
     city.assert_invariants()
     return city

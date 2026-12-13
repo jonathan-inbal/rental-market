@@ -12,12 +12,14 @@ from unittest.mock import patch
 import numpy as np
 
 from rental_abm.config import load_saved_config
+from rental_abm.entities import PostedRent
 from rental_abm.investment import (Alternative, DiscountedInvestment, Entry, INVESTMENT_DECISIONS,
                                    INVESTMENT_VALUATIONS, InvestmentDecision, UnvaluedProject,
                                    feasible_alternatives, reservation_hurdle)
 from rental_abm.landlord_appraisal import LandlordAppraisal
 from rental_abm.landlord_profit import annuity
 from rental_abm.listing_outcomes import VACANCY_FORECASTS, settle_listing_round
+from rental_abm.maintenance import cost_at_quality
 from rental_abm.renovations import Project
 from rental_abm.storage import RunStore
 from rental_abm.vacancy_beliefs import VacancyDemand
@@ -25,6 +27,62 @@ from test_shared_landlord_profit import fixture
 
 
 class InvestmentChoiceTests(unittest.TestCase):
+    def test_renovation_compares_fresh_quotes_and_posts_winner_after_construction(self):
+        sim, u = fixture(month=25)
+        u.quality, u.operating_cost = 2., 650.
+        sim.city.posted_rents[24] = {"P": PostedRent(24, "P", "N", 700., 3., 20)}
+        sim.city.landlords[u.owner_id].vacancy_belief_weights = (2., 0., 0.)
+        project = Project(1., 15000., 1, 120, None)
+        improved = DiscountedInvestment(sim.appraisal, u, 0).renovated(project)
+        f = improved.forecast
+        self.assertEqual(f.pre_renovation_ask, 780.)
+        self.assertEqual(f.opening_candidates, (700., 780.))
+        for horizon in (36, 120):
+            winner = f.opening(f.floor, horizon+1, delay=1)
+            self.assertEqual(winner.rent, 780.)
+        self.assertEqual(improved.rent, f.opening(f.floor, 120, rent=780., delay=1))
+        sim.transactions.start_renovation(u.id, 1., 15000., 1, 120, fixed_project=True,
+                                          pre_renovation_ask=f.pre_renovation_ask)
+        sim.city.month = u.renovation_end_month
+        sim._complete_renovations()
+        sim._price_with_appraisal([u])
+        self.assertIsNone(u.pre_renovation_ask)
+        event = next(ev for ev in sim.events if ev["event"] == "listing_priced")
+        self.assertEqual(event["opening_quote_rule"], "compare_as_is")
+        self.assertEqual(event["opening_quote_before_error"], 780.)
+        self.assertTrue(.95 * 780. <= u.asking_rent <= 1.05 * 780.)
+        self.assertEqual(event["asking_rent"], sim.city.posted_rents[sim.city.month][u.id].rent)
+
+    def test_renovation_alternative_respects_bounds_and_archived_rule(self):
+        sim, u = fixture()
+        sim.city.posted_rents[24] = {"P": PostedRent(24, "P", "N", 700., 3., 20)}
+        u.quality, u.operating_cost = 2., 900.  # Current floor exceeds its ceiling.
+        app = sim.appraisal
+        self.assertIsNone(app.forecast(u).fresh_asking_rent)
+        target = app.forecast(u, 4., delay=3, after_renovation=True)
+        self.assertIsNone(target.pre_renovation_ask)
+        target.compare_pre_renovation_ask(10000.)
+        self.assertEqual(max(target.opening_candidates), target.quote_ceiling)
+        u.operating_cost = 650.
+        cfg = replace(sim.config, pricing=replace(sim.config.pricing, renovation_quote_rule="target_only"))
+        previous = LandlordAppraisal(cfg, sim.city, sim.policy).forecast(u, 4., 3, after_renovation=True)
+        self.assertIsNone(previous.pre_renovation_ask)
+        self.assertEqual(list(previous.grid(previous.floor, previous.quote_ceiling)), [700.])
+
+    def test_post_renovation_price_uses_the_pricing_horizon_even_if_long_run_ranking_reverses(self):
+        sim, unit = fixture(month=25)
+        unit.quality, unit.operating_cost = 2., 650.
+        sim.city.posted_rents[24] = {"P": PostedRent(24, "P", "N", 700., 3., 20)}
+        sim.city.landlords[unit.owner_id].vacancy_belief_weights = (1., 25., 0.)
+        f = sim.appraisal.forecast(unit, 3., delay=1, after_renovation=True)
+        def net_at(rent, horizon):
+            return f.opening(f.floor, horizon, rent=rent, delay=1).net
+        self.assertGreater(net_at(700., 37), net_at(780., 37))
+        self.assertLess(net_at(700., 120), net_at(780., 120))
+        chosen = f.opening(f.floor, 120, delay=1)
+        self.assertEqual(chosen.rent, 700.)
+        self.assertAlmostEqual(chosen.net, net_at(700., 120))
+
     def test_former_floor_vacancies_no_absolute_veto_while_listed(self):
         # Recorded opening-state ten-year operating PVs, including the $15k invoice.
         path = Path(__file__).with_name("fixtures")/"renovation_floor_openings.csv"
@@ -77,8 +135,11 @@ class InvestmentChoiceTests(unittest.TestCase):
             values.direct_entry=Entry(direct.rental,0.,True)
             decision=feasible_alternatives(values,project)
             rental.assert_called_once_with(120)
-            # The wear event at offset 95 takes Q5 to Q4, in the same upkeep band.
-            self.assertAlmostEqual(decision.outside.total,(200.-100.)*annuity(120,values.current.v))
+            # At offset 95 the unit wears from Q5 to Q4. Price both periods at their own upkeep.
+            v = values.current.v
+            after_wear = .5 * cost_at_quality(u, 4., sim.config.economy) - 100.
+            expected = 100. * annuity(95, v) + v**95 * after_wear * annuity(25, v)
+            self.assertAlmostEqual(decision.outside.total, expected)
             self.assertEqual(decision.benchmark, max([as_is,decision.outside],key=lambda a:a.total))
             self.assertLess(decision.gain,0.)
             improved.operating=30000.
@@ -245,7 +306,10 @@ class InvestmentChoiceTests(unittest.TestCase):
             raw=json.loads((store.path/"config_resolved.json").read_text())
             raw["economy"].pop("renovation_decision_rule")
             raw["pricing"].pop("vacancy_forecast_rule")
+            raw["pricing"].pop("renovation_quote_rule")
             (store.path/"config_resolved.json").write_text(json.dumps(raw))
             old=load_saved_config(store.path)
+            self.assertEqual((cfg.pricing.renovation_quote_rule, old.pricing.renovation_quote_rule),
+                             ("compare_as_is", "target_only"))
             self.assertEqual((old.economy.renovation_decision_rule,old.pricing.vacancy_forecast_rule),
                              ("reservation_hurdle","market_prior"))

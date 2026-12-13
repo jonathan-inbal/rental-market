@@ -5,7 +5,8 @@ import math
 import json
 import tomllib
 from .report_window import DEFAULT_REPORT_BURN_IN
-from .maintenance import validate_bands
+from .initial_rents import INITIAL_RENT_MODES
+from .maintenance import DEFAULT_RENOVATION_OPERATING_COST_RULE, validate_bands
 from .profit_coefficients import ProfitModel, standard_profit_model
 
 SCENARIOS = ("free_market", "stabilized", "buyout_reset")
@@ -18,8 +19,26 @@ BUYOUT_RESET_SCENARIOS = ("buyout_reset", "buyout_reset_half")
 PERPETUAL_STABILIZATION = ("stabilized", "stabilized_full")
 MATCHED_BUYOUT_SCENARIOS = (*SCENARIOS, "vacancy_reset")
 ALL_SCENARIOS = (*MATCHED_BUYOUT_SCENARIOS, *FIXED_POLICY_SHARES)
-DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/city_900_units_720_households_360_months.toml"
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs/city_900_units_630_households_360_months.toml"
 DEFAULT_WITHDRAWN_MONTHLY_COST = 100.
+
+
+def normalize_tax_rate(settings: dict) -> None:
+    """Read the former name in saved settings. An explicit tax_rate takes precedence."""
+    if "maintenance_rent_share" in settings:
+        settings.setdefault("tax_rate", settings.pop("maintenance_rent_share"))
+
+
+def restore_reserve_settings(settings: dict) -> None:
+    if "require_full_renovation_below_minimum" not in settings:
+        settings["require_full_renovation_below_minimum"] = False
+        if settings.get("reservation_profit_rule") == "maintenance_share":
+            settings.setdefault("reserve_initial_quality", 1.)
+        else:
+            # The older opening-margin rule always copied each original's condition.
+            settings["reserve_initial_quality"] = None
+    if settings.get("reservation_profit_rule") == "maintenance_share" and settings.get("reserve_initial_quality") != 0:
+        settings.setdefault("reserve_profit_share", [.50, 2.])  # Historical rentable reserves.
 
 
 @dataclass(frozen=True)
@@ -43,8 +62,15 @@ class RunConfig:
     units_per_landlord: int | None = None
     reserve_units_per_initial_unit: int = 0
     report_burn_in_months: int = DEFAULT_REPORT_BURN_IN
+    initial_rent_mode: str = "condition_premium"
+    initial_rent_condition_premium: float = 50.0  # Monthly dollars per physical-condition point.
+    reassign_information_roles: tuple[str, ...] = ()
 
     def __post_init__(self):
+        roles = tuple(self.reassign_information_roles)
+        if any(role not in ("landlord", "tenant") for role in roles):
+            raise ValueError("Information overrides must name landlord or tenant")
+        object.__setattr__(self, "reassign_information_roles", roles)
         if self.scenario in FIXED_POLICY_SHARES:
             object.__setattr__(self, "initial_stabilized_share", FIXED_POLICY_SHARES[self.scenario])
 
@@ -66,15 +92,17 @@ class EconomyConfig:
     outside_attributes: dict[str, float]
     inflation_rate: float = 0.0  # constant-dollar default; optional shared annual price-level change
     income_inflation_enabled: bool = False
-    maintenance_cost_model: str = "banded"
+    maintenance_cost_model: str = "condition"
     maintenance_middle_factor: float = 2.25
     maintenance_low_threshold: float = 3.
     maintenance_high_threshold: float = 7.
     maintenance_low_entry: float = .10
     maintenance_low_curvature: float = 101 / 360
     maintenance_high_curvature: float = 5 / 81
+    maintenance_discount_start_quality: float = 4.
+    maintenance_discount_at_ten: float = 1 / 9  # Fraction of middle upkeep saved at quality 10, at sensitivity 1.
     maintenance_quality_sensitivity: float = 1.0
-    maintenance_rent_share: float = 0.15
+    tax_rate: float = 0.0  # Fraction of comparable annual rent, billed monthly.
     maintenance_rent_review_years: float = 1.0
     withdrawn_monthly_cost: float = DEFAULT_WITHDRAWN_MONTHLY_COST
     immigration_sampling_mode: str = "census"
@@ -96,18 +124,21 @@ class EconomyConfig:
     quality_utility_strength: float = 3.
     quality_utility_softness: float = 2.
     utility_attribute_reference: float = 0.
-    suburbs_rent_index: str = "active_market_rents"
+    suburbs_rent_index: str = "vacancy_listings"
     suburbs_index_months: int = 12
     suburbs_index_quality: float = 5.
     suburbs_quality_elasticity: float = 0.5
     renovation_evidence: str = "rent_per_quality"
     renovation_decision_rule: str = "feasible_alternatives"
     renovation_valuation_rule: str = "discounted_cash_flow"
+    reserve_appraisal_interval_months: int = 12
+    investment_priority: str = "net_present_value"
     renovation_relet_prior_months: int = 1
     renovation_tenancy: str = "displace"
     buyouts_enabled: bool = True
     buyout_no_deal: str = "stay"
-    lifecycle_enabled: bool = False
+    tenant_aging_enabled: bool = False
+    lifecycle_enabled: bool = False  # Historical retirement and household dissolution experiment.
     retirement_age: float = 65.
     retirement_income_ratio: float = 0.7
     stabilized_cap_mode: str = "fixed"
@@ -118,8 +149,8 @@ class EconomyConfig:
     buyout_surplus_accounting: str = "lump_sum_at_completion"
     reservation_profit_rule: str = "opening_margin"
     original_profit_share: tuple[float, float] = (.10, .40)
-    reserve_profit_share: tuple[float, float] = (.50, 2.)
-    reserve_initial_quality: float = 1.
+    reserve_profit_share: tuple[float, float] | None = None  # Historical rentable reserve supply only.
+    reserve_initial_quality: float | None = 0.  # None reproduces historical reserve copies of original units.
     reserve_premium_p10: float = .15
     reserve_premium_median: float = .40
     initialize_missing_tenant_ages: bool = True
@@ -194,19 +225,47 @@ class EconomyConfig:
     landlord_information_max: float = 0.75
     buyout_landlord_years: float | None = None
     buyout_tenant_forecast: str = "standard"
+    housing_forecast_rule: str = "lease_term"
     renewal_timing: str = "notice_and_expiry"
     notice_search_rule: str = "rent_margin_recall"
     notice_rent_margin: float = 50.0
+    require_full_renovation_below_minimum: bool = True
+    renovation_operating_cost_rule: str = DEFAULT_RENOVATION_OPERATING_COST_RULE
+
+    @property
+    def rental_quality_floor(self):
+        return self.minimum_quality if self.require_full_renovation_below_minimum else 0.
+
+    @property
+    def conversion_only_reserves(self):
+        """An initially unlettable reserve is supplied through full renovation."""
+        q = self.reserve_initial_quality
+        return q is not None and (q == 0 or q < self.rental_quality_floor)
+
+    def reservation_share_for(self, unit):
+        if self.conversion_only_reserves and unit.is_reserve:
+            return 0.
+        return unit.reservation_profit_share
 
     def __post_init__(self):
+        # Opening snapshots and older TOMLs can still contain the superseded range.
+        if self.reserve_profit_share is not None and self.conversion_only_reserves:
+            object.__setattr__(self, "reserve_profit_share", None)
         if self.neighborhood_attachment_max_bonus is None:
             object.__setattr__(self, "neighborhood_attachment_max_bonus", self.attachment_max_bonus)
 
     def __setstate__(self, state):
         # Local experiment checkpoints also contain pickled resolved configurations.
+        normalize_tax_rate(state)
+        restore_reserve_settings(state)
+        state.setdefault("renovation_operating_cost_rule", "full" if state.get("renovation_cost_rule") == "fixed" else "none")
         self.__dict__.update({"neighborhood_attachment_max_bonus": 0., "notice_search_rule": "best_visible",
+                              "tenant_aging_enabled": True,
+                              "reserve_appraisal_interval_months": 1, "investment_priority": "equivalent_monthly_gain",
+                              "housing_forecast_rule": "fixed_horizon", "suburbs_rent_index": "occupied_contracts",
                               "quality_utility_rule": "log_premium", "maintenance_cost_model": "affine",
                               "withdrawn_monthly_cost": 0., **state})
+        self.__post_init__()
 
 
     @property
@@ -274,9 +333,14 @@ class PricingConfig:
     occupied_rent_cap_multiple: float | None = None
     quote_reference_rule: str = "occupied_contracts"  # Default for earlier saved configurations.
     opening_decision_rule: str = "reference"
+    renovation_quote_rule: str = "target_only"  # Historical configurations used just the upgraded unit's menu.
     vacancy_forecast_rule: str = "unit_history"
     own_listing_memory_months: int = 36
     outcome_quote_spread: float = .10
+    condition_quote_spread: float = .05
+    condition_upside_weight: float = 2.  # Zero disables the quick-deal safeguard.
+    condition_min_effective_rounds: float = 1.
+    successor_vacancy_rule: str = "constant_quote"  # Historical calendar without a vacancy-age clock.
     outcome_price_width: float = .08
     outcome_quality_width: float = 1.
     outcome_prior_rounds: float = 8.
@@ -301,6 +365,7 @@ class PricingConfig:
     belief_learning_rate: float = .20
     belief_batch_damping: float = 10.
     stabilized_withdrawal_rule: str = "operating_loss"
+    opening_listing_error_rate: float = .05
 
     @property
     def uses_tenancy_calendar(self):
@@ -309,11 +374,11 @@ class PricingConfig:
 
     @property
     def uses_listing_reference(self):
-        return self.quote_reference_rule in ("vacant_listings", "listing_price_buckets")
+        return self.quote_reference_rule in ("vacant_listings", "listing_price_buckets", "condition_buckets")
 
     @property
     def uses_listing_outcomes(self):
-        return self.opening_decision_rule != "reference" or (
+        return self.quote_reference_rule == "condition_buckets" or self.opening_decision_rule != "reference" or (
             self.vacancy_belief_rule != "fitted" and self.vacancy_forecast_rule != "market_prior")
 
     @property
@@ -332,7 +397,7 @@ class PricingConfig:
             object.__setattr__(self, "profit_model", ProfitModel(**self.profit_model))
 
     def __setstate__(self, state):
-        self.__dict__.update({"cash_flow_rule": "legacy", **state})
+        self.__dict__.update({"cash_flow_rule": "legacy", "opening_listing_error_rate": 0., **state})
 
 
 @dataclass(frozen=True)
@@ -389,6 +454,10 @@ class Config:
             raise ValueError("unknown notice_search_rule")
         if not math.isfinite(e.notice_rent_margin) or e.notice_rent_margin < 0:
             raise ValueError("notice_rent_margin must be finite and nonnegative")
+        if e.housing_forecast_rule not in ("lease_term", "fixed_horizon"):
+            raise ValueError("Unknown household housing forecast rule")
+        if e.housing_forecast_rule == "lease_term" and e.buyout_tenant_forecast == "payout":
+            raise ValueError("Lease-term housing comparisons require the standard buyout tenant forecast")
         if e.buyout_tenant_forecast not in ("standard", "payout") or e.renewal_timing not in ("advance", "expiry", "notice_and_expiry"):
             raise ValueError("Invalid buyout tenant forecast or renewal timing")
         if any(not math.isfinite(value) or value < 0 for value in
@@ -410,7 +479,7 @@ class Config:
                 (not math.isfinite(e.utility_quality_reference) or e.utility_quality_reference <= 0)):
             raise ValueError("utility quality reference must be positive")
         if (not math.isfinite(e.utility_attribute_reference) or
-                e.suburbs_rent_index not in ("active_market_rents", "occupied_contracts", "market_signings")
+                e.suburbs_rent_index not in ("vacancy_listings", "active_market_rents", "occupied_contracts", "market_signings")
                 or type(e.suburbs_index_months) is not int or e.suburbs_index_months < 1
                 or not math.isfinite(e.suburbs_index_quality) or e.suburbs_index_quality <= 0
                 or not math.isfinite(e.suburbs_quality_elasticity) or e.suburbs_quality_elasticity < 0
@@ -419,6 +488,7 @@ class Config:
                 or e.renovation_tenancy not in ("displace", "vacant_only")
                 or e.buyout_no_deal not in ("stay", "ordinary_choice")
                 or type(e.buyouts_enabled) is not bool or type(e.lifecycle_enabled) is not bool
+                or type(e.tenant_aging_enabled) is not bool
                 or not math.isfinite(e.retirement_age) or e.retirement_age < 18
                 or not 0 < e.retirement_income_ratio <= 1):
             raise ValueError("invalid economic review settings")
@@ -444,7 +514,7 @@ class Config:
             raise ValueError("city_choice initialization holds opening quotes fixed; disable initial_price_discovery")
         if not isinstance(e.income_inflation_enabled, bool):
             raise ValueError("income_inflation_enabled must be boolean")
-        if e.maintenance_cost_model not in ("banded", "affine", "input_linear"):
+        if e.maintenance_cost_model not in ("condition", "banded", "affine", "input_linear"):
             raise ValueError("invalid maintenance_cost_model")
         validate_bands(e)
         if type(e.withdrawn_monthly_cost) not in (int, float) or not math.isfinite(e.withdrawn_monthly_cost) or e.withdrawn_monthly_cost < 0:
@@ -454,9 +524,9 @@ class Config:
                 or any(not math.isfinite(v) or v < 0 for v in
                        (e.quality_center_std, e.quality_utility_strength))):
             raise ValueError("Invalid tenant quality preference parameters")
-        if (type(e.maintenance_rent_share) not in (int, float)
-                or not math.isfinite(e.maintenance_rent_share) or not 0 <= e.maintenance_rent_share <= 1):
-            raise ValueError("maintenance_rent_share must be a fraction between 0 and 1")
+        if (type(e.tax_rate) not in (int, float)
+                or not math.isfinite(e.tax_rate) or not 0 <= e.tax_rate <= 1):
+            raise ValueError("tax_rate must be a fraction between 0 and 1")
         if type(e.maintenance_rent_review_years) not in (int, float):
             raise ValueError("maintenance_rent_review_years must specify a positive whole number of months")
         review_months = 12 * e.maintenance_rent_review_years
@@ -480,6 +550,11 @@ class Config:
             raise ValueError(f"scenario must be one of {ALL_SCENARIOS}")
         if r.initial_rent_maintenance_multiplier is not None and (not math.isfinite(r.initial_rent_maintenance_multiplier) or r.initial_rent_maintenance_multiplier < 1):
             raise ValueError("initial_rent_maintenance_multiplier must be finite and >= 1, or None for pricing-rule initialization")
+        if r.initial_rent_mode not in INITIAL_RENT_MODES:
+            raise ValueError(f"initial_rent_mode must be one of {INITIAL_RENT_MODES}")
+        premium = r.initial_rent_condition_premium
+        if type(premium) not in (int, float) or not math.isfinite(premium) or premium < 0:
+            raise ValueError("initial_rent_condition_premium must be finite and nonnegative")
         if not isinstance(r.initial_price_discovery,bool) or not isinstance(r.initial_price_discovery_max_rounds,int) or r.initial_price_discovery_max_rounds < 1:
             raise ValueError("invalid initial price discovery settings")
         if e.stabilized_cap_mode not in ("fixed","inflation"):
@@ -561,13 +636,23 @@ class Config:
             raise ValueError("renovation_horizon_months must be a positive integer")
         if e.renovation_cost_rule not in ("fixed", "rent_multiple") or e.reservation_profit_rule not in ("maintenance_share", "opening_margin"):
             raise ValueError("Unknown investment rule")
+        if e.investment_priority not in ("net_present_value", "equivalent_monthly_gain"):
+            raise ValueError("Unknown investment_priority")
+        if e.renovation_operating_cost_rule not in ("tax_only", "none", "full"):
+            raise ValueError("renovation_operating_cost_rule must be tax_only, none or full")
         if (e.renovation_cost_rule == "fixed" or e.reservation_profit_rule == "maintenance_share") and e.renovation_evidence != "shared_profit":
             raise ValueError("Fixed projects and reservation-profit decisions require shared_profit appraisal")
-        if any(len(bounds) != 2 or not 0 <= bounds[0] <= bounds[1] < math.inf
-               for bounds in (e.original_profit_share, e.reserve_profit_share)):
+        share_bounds = [e.original_profit_share]
+        if e.reserve_profit_share is not None:
+            share_bounds.append(e.reserve_profit_share)
+        if any(bounds is None or len(bounds) != 2 or not 0 <= bounds[0] <= bounds[1] < math.inf
+               for bounds in share_bounds):
             raise ValueError("Invalid reservation-profit share bounds")
-        if not 0 < e.reserve_initial_quality < math.inf:
-            raise ValueError("Invalid reserve quality")
+        if e.reserve_initial_quality is not None and (type(e.reserve_initial_quality) not in (int, float)
+                or not 0 <= e.reserve_initial_quality < math.inf):
+            raise ValueError("reserve_initial_quality must be finite and nonnegative")
+        if type(e.require_full_renovation_below_minimum) is not bool:
+            raise ValueError("require_full_renovation_below_minimum must be a boolean")
         if (any(type(x) is not int or x < 1 for x in (e.full_renovation_min_quality, e.full_renovation_max_quality,
                 e.full_renovation_duration, e.full_renovation_horizon_months))
                 or e.full_renovation_min_quality > e.full_renovation_max_quality
@@ -587,6 +672,7 @@ class Config:
             if not isinstance(value, int) or isinstance(value, bool) or value < 1:
                 raise ValueError("renovation and degradation month counts must be positive integers")
         for name, value in (("months", r.months), ("horizon", e.horizon),
+                            ("reserve_appraisal_interval_months", e.reserve_appraisal_interval_months),
                             ("review_interval", e.review_interval),
                             ("lookback_months", p.lookback_months),
                             ("listing_history_months", p.listing_history_months),
@@ -626,6 +712,9 @@ class Config:
             raise ValueError("invalid pricing grid or acceptance slope")
         if not math.isfinite(p.vacancy_discount_rate) or not 0 <= p.vacancy_discount_rate <= 1:
             raise ValueError("vacancy_discount_rate must be between 0 and 1")
+        spread = p.opening_listing_error_rate
+        if isinstance(spread, bool) or not isinstance(spread, (int, float)) or not 0 <= spread <= 1:
+            raise ValueError("opening_listing_error_rate must be between 0 and 1")
         if p.comparable_evidence not in ("posted_listings", "signed_contracts", "transactions_and_inventory"):
             raise ValueError("Unknown comparable_evidence")
         if (type(p.vacancy_markdown_after_months) is not int or p.vacancy_markdown_after_months < 1
@@ -640,10 +729,18 @@ class Config:
         if not 0 <= p.renewal_retention_prior <= 1 or not 0 < p.renewal_retention_prior_weight < math.inf:
             raise ValueError("Invalid lease renewal probability prior or weight")
         shared = p.opening_rent_rule == "shared_profit"
-        if p.quote_reference_rule not in ("occupied_contracts", "vacant_listings", "listing_price_buckets"):
+        if p.quote_reference_rule not in ("occupied_contracts", "vacant_listings", "listing_price_buckets", "condition_buckets"):
             raise ValueError("Unknown quote_reference_rule")
-        if p.opening_decision_rule not in ("reference", "copy_signed_comparable", "three_quote_outcomes"):
+        if p.successor_vacancy_rule not in ("constant_quote", "listing_calendar"):
+            raise ValueError("Unknown successor vacancy rule")
+        if p.successor_vacancy_rule == "listing_calendar" and not (
+                p.uses_tenancy_calendar and p.vacancy_markdown_rule == "milestones" and
+                p.withdrawal_rule == "vacancy_wait_review" and p.vacancy_belief_rule != "fitted"):
+            raise ValueError("Successor listing calendars require milestone cuts, wait-based withdrawal, adaptive or heuristic demand and a tenancy calendar")
+        if p.opening_decision_rule not in ("reference", "copy_signed_comparable", "three_quote_outcomes", "condition_profit"):
             raise ValueError("Unknown opening decision rule")
+        if p.renovation_quote_rule not in ("target_only", "compare_as_is"):
+            raise ValueError("Unknown renovation quote rule")
         from .listing_outcomes import VACANCY_FORECASTS
         from .investment import INVESTMENT_DECISIONS, INVESTMENT_VALUATIONS
         if p.vacancy_forecast_rule not in VACANCY_FORECASTS:
@@ -652,9 +749,22 @@ class Config:
             raise ValueError("Unknown renovation decision or valuation rule")
         if type(p.own_listing_memory_months) is not int or p.own_listing_memory_months < 1:
             raise ValueError("own_listing_memory_months must be a positive integer")
-        if p.opening_decision_rule != "reference" and (p.quote_reference_rule != "listing_price_buckets"
+        uses_legacy_outcomes = (p.quote_reference_rule != "condition_buckets" and
+                                p.opening_decision_rule in ("copy_signed_comparable", "three_quote_outcomes"))
+        if uses_legacy_outcomes and (p.quote_reference_rule != "listing_price_buckets"
                 or p.vacancy_belief_rule == "fitted" or p.vacancy_markdown_rule != "milestones"):
             raise ValueError("Outcome-based openings require listing buckets, heuristic vacancy beliefs and milestone cuts")
+        if p.opening_decision_rule == "condition_profit" and p.quote_reference_rule != "condition_buckets":
+            raise ValueError("condition_profit requires physical-condition reference curves")
+        if p.quote_reference_rule == "condition_buckets" and p.opening_decision_rule == "three_quote_outcomes":
+            raise ValueError("three_quote_outcomes uses price quantiles; use condition_profit for the condition-based menu")
+        if p.quote_reference_rule == "condition_buckets" and not (
+                shared and p.uses_tenancy_calendar and p.vacancy_belief_rule != "fitted"
+                and p.vacancy_markdown_rule == "milestones" and r.initial_rent_maintenance_multiplier is not None):
+            raise ValueError("Condition pricing requires an opening cost multiplier, shared tenancy calendar, heuristic beliefs and milestone cuts")
+        if not 0 < p.condition_quote_spread < 1 or not all(math.isfinite(x) and x >= 0 for x in
+                (p.condition_upside_weight, p.condition_min_effective_rounds)):
+            raise ValueError("Invalid condition pricing spread or evidence weights")
         if (not 0 < p.outcome_quote_spread < 1 or not all(math.isfinite(x) and x > 0 for x in
                 (p.outcome_price_width, p.outcome_quality_width, p.outcome_prior_rounds))):
             raise ValueError("Invalid listing outcome decision parameters")
@@ -742,12 +852,14 @@ def load_config(path: str | Path) -> Config:
     with path.open("rb") as f:
         raw = tomllib.load(f)
     run = dict(raw["run"])
+    run.pop("renovation_audit", None)  # Retired experimental reserve-profit screen.
     # Relative paths are relative to the TOML file, never the shell's working directory.
     for key in ("data_dir", "save_dir"):
         run[key] = str((path.parent / run[key]).resolve())
     if run.get("initial_state_path"):
         run["initial_state_path"] = str((path.parent / run["initial_state_path"]).resolve())
     economy = raw["economy"]
+    normalize_tax_rate(economy)
     if economy.get("renovation_evidence") == "shared_profit":
         economy.setdefault("reservation_profit_rule", "maintenance_share")
         economy.setdefault("renovation_cost_rule", "rent_multiple" if "renovation_rent_multipliers" in economy else "fixed")
@@ -759,22 +871,29 @@ def load_config(path: str | Path) -> Config:
 
 
 def load_saved_config(run_dir: str | Path) -> Config:
-    """Replay archived inputs, keeping assumptions/seed and redirecting the output."""
+    """Load archived inputs and seed under the current implementation and its compatibility rules."""
     run_dir = Path(run_dir).resolve()
     raw = json.loads((run_dir / "config_resolved.json").read_text())
+    normalize_tax_rate(raw["economy"])
+    restore_reserve_settings(raw["economy"])
     run = dict(raw["run"])
+    run.pop("renovation_audit", None)
     run["data_dir"] = str(run_dir / "inputs")
     run.setdefault("initialization", "assigned")  # Preserve pre-matching archives.
+    run.setdefault("initial_rent_mode", "maintenance_multiple")  # Earlier synthetic asks used each unit's upkeep.
     run.setdefault("initial_matching_reconsideration", False)
     run.setdefault("comparison_shared_initialization", False)
     run.setdefault("initial_population_mode", "fixed")
     run.setdefault("initial_stabilized_share", "input")
     raw["pricing"].setdefault("withdrawal_rule","legacy_quote")
     raw["pricing"].setdefault("cash_flow_rule","legacy")
+    raw["pricing"].setdefault("opening_listing_error_rate", 0.)  # Older archives posted the calculated ask exactly.
     raw["economy"].setdefault("withdrawn_monthly_cost", 0.)
     raw["pricing"].setdefault("vacancy_forecast_rule", "peer_history"
                               if raw["pricing"].get("opening_decision_rule") == "three_quote_outcomes" else "market_prior")
     raw["economy"].setdefault("renovation_decision_rule", "reservation_hurdle")
+    raw["economy"].setdefault("reserve_appraisal_interval_months", 1)
+    raw["economy"].setdefault("investment_priority", "equivalent_monthly_gain")
     raw["pricing"].setdefault("withdrawal_cooldown_months", 0)  # Historical archives had no multi-month hold.
     raw["pricing"].setdefault("stabilized_withdrawal_rule", "exempt")
     if "comparable_evidence" not in raw["pricing"]:
@@ -791,7 +910,6 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("income_inflation_enabled", False)
     raw["economy"].setdefault("quality_utility_rule", "log_premium")
     raw["economy"].setdefault("maintenance_cost_model", "input_linear")
-    raw["economy"].setdefault("maintenance_rent_share", 0.0)
     raw["economy"].setdefault("immigration_sampling_mode", "bootstrap")
     raw["economy"].setdefault("coethnic_preference_strength", 0.0)
     raw["economy"].setdefault("coethnic_target_share", 1.0)  # Historical linear preference.
@@ -803,6 +921,8 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("preference_noise_std", 0.0)
     raw["economy"].setdefault("suburbs_pricing_mode", "feedback")
     raw["economy"].setdefault("suburbs_rent_index", "occupied_contracts")
+    raw["economy"].setdefault("housing_forecast_rule", "fixed_horizon")
+    raw["economy"].setdefault("tenant_aging_enabled", True)  # Historical calendars advanced age unconditionally.
     raw["economy"].setdefault("suburbs_occupancy_base", "on_market")
     raw["economy"].setdefault("attachment_max_bonus", 0.0)
     raw["economy"].setdefault("neighborhood_attachment_max_bonus", 0.0)
@@ -821,6 +941,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("maximum_quality", None)
     raw["economy"].setdefault("reservation_profit_rule", "opening_margin")
     raw["economy"].setdefault("renovation_cost_rule", "rent_multiple")
+    raw["economy"].setdefault("renovation_operating_cost_rule", "full" if raw["economy"]["renovation_cost_rule"] == "fixed" else "none")
     if raw["economy"]["renovation_cost_rule"] == "rent_multiple":
         raw["economy"].setdefault("renovation_quality_gains", [1., 2., 3.])
         raw["economy"].setdefault("renovation_rent_multipliers", [4., 10., 20.])

@@ -64,7 +64,11 @@ def comparison_row(path, elapsed):
     def final_count(field):
         return int(final[field]) if pd.notna(final.get(field)) else None
     incomes = frame.get("mean_base_income", pd.Series(index=frame.index, dtype=float))
-    return dict(**metadata,
+    vacancy_rates = {f"mean_{field}": frame[field].mean() for field in
+                     ("physical_active_vacancy_rate", "physical_active_vacancy_rate_stabilized", "physical_active_vacancy_rate_unregulated",
+                      "listed_available_vacancy_rate", "market_vacancy_rate", "market_vacancy_rate_stabilized", "market_vacancy_rate_unregulated")
+                     if field in frame}
+    return dict(**metadata, **vacancy_rates,
                 report_start_resident_base_income=incomes.iloc[0] if len(frame) else None,
                 final_resident_base_income=incomes.iloc[-1] if len(frame) else None,
                 resident_base_income_change=incomes.iloc[-1] - incomes.iloc[0] if len(frame) else None,

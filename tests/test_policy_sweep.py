@@ -22,6 +22,7 @@ from rental_abm.storage import json_safe, write_json
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import run_experiments as comparison
+import run_parametric_study as study
 import run_policy_sweep as sweep
 
 
@@ -67,6 +68,31 @@ def record_batch_inputs(paths, folder, window):
 
 
 class PolicySweepTests(unittest.TestCase):
+    def test_parametric_study_previews_requested_grid_and_accepts_overrides(self):
+        cases = [
+            ([], ("60 runs", "10 workers", "900 opening rentals | 900 reserve units",
+                  "360 months | seed 73129", "free_market (0%), stabilized (50%), buyout_reset (100%)",
+                  "5%, 6%, 7%, 8%, 9%", "25%, 50%, 75%, 100%", "months 121–360")),
+            (["--scenarios", "stabilized", "--workers", "2", "--seed", "12", "--months", "240",
+              "--immigration-rates", ".055", ".08", "--information-scores", ".1", ".9",
+              "--surplus-window", "200", "220"],
+             ("4 runs", "2 workers", "240 months | seed 12", "stabilized (50%)", "5.5%, 8%",
+              "10%, 90%", "months 200–220")),
+        ]
+        with TemporaryDirectory() as temp, patch.object(sweep, "available_cpus", return_value=10), \
+                patch.object(sweep, "Simulation", side_effect=AssertionError("preview initialized a city")):
+            for flags, expected in cases:
+                out = StringIO()
+                with patch.object(sys, "argv", ["study", "--dry-run", "--save-dir", temp, *flags]), redirect_stdout(out):
+                    study.main()
+                for text in expected:
+                    self.assertIn(text, out.getvalue())
+            for flags in (["--information-scores", ".5"], ["--months", "120"]):
+                with patch.object(sys, "argv", ["study", "--save-dir", temp, *flags]), \
+                        redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    study.main()
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
     def test_preview_resolves_default_custom_and_single_cell_without_creating_output(self):
         cases = [([], "80 runs", "10 workers", "360 months | seed 73129"),
                  (["--workers", "12"], "80 runs", "12 workers", "360 months | seed 73129"),
@@ -91,7 +117,8 @@ class PolicySweepTests(unittest.TestCase):
             root = Path(temp)
             shutil.copy(Path(original.run.data_dir) / "neighborhoods.csv", root)
             recipe = dict(seed=77, min_quality=4.25, max_quality=4.25, operating_cost=137,
-                          central_desirability=6.5, initial_rent_maintenance_multiplier=5, occupancy=.6)
+                          central_desirability=6.5, initial_rent_maintenance_multiplier=5, initial_rent_mode="maintenance_multiple",
+                          initial_rent_condition_premium=12., occupancy=.6)
             write_json(root / "generation_parameters.json", recipe)
             cfg = replace(original, run=replace(original.run, data_dir=str(root)),
                           economy=replace(original.economy, demographics=dict(pop_dist=[1, 0, 0, 0],
@@ -100,6 +127,8 @@ class PolicySweepTests(unittest.TestCase):
             settings = json.loads((folder / "generation_parameters.json").read_text())
             self.assertEqual((settings["seed"], settings["operating_cost"], settings["initial_rent_maintenance_multiplier"]),
                              (77, 137, 2))
+            self.assertEqual((settings["initial_rent_mode"], settings["initial_rent_condition_premium"]),
+                             ("condition_premium", 50.))
             units = pd.read_csv(folder / "apartments.csv")
             tenants = pd.read_csv(folder / "tenants.csv")
             self.assertEqual((len(units), len(tenants)), (37, 30))

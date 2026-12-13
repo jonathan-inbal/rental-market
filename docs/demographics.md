@@ -8,11 +8,11 @@ have no assigned correspondence to real US ethnic populations.
 ## Standard initialization
 
 `scripts/generate_data.py` now generates demographics directly. The standard city
-is `data/city_900_units_720_households`, with 720 initial households
+is `data/city_900_units_630_households`, with 630 initial households
 and 900 opening rentals. Each neighborhood has 100 opening rentals and 100 dormant reserve units. Each of 90 initially cashless landlords holds ten of each.
 
 ```bash
-python scripts/generate_data.py --output-dir data/my_city --apartments 900 --tenants 720 --months 360 --group-income-means 5000 4000 6000 4500
+python scripts/generate_data.py --output-dir data/my_city --apartments 900 --tenants 630 --months 360 --group-income-means 5000 4000 6000 4500
 ```
 
 The generator writes groups, ages and incomes into `tenants.csv`, plus the complete
@@ -78,8 +78,7 @@ the same group, age and income distributions. Its income weight is normalized by
 the theoretical expected weight, rather than the realized mean of a single draw.
 Consequently one-at-a-time immigration does not collapse incomes to group means.
 Group probabilities remain 25% each even if the initial sample or current city is
-unequal. Candidate ages are measured at arrival. Existing tenants age monthly;
-crossing a bucket does not itself change real income.
+unequal. Candidate ages are measured at arrival. Ages and age bands stay fixed in standard runs. Enabling aging alone changes the calendar age and its band without changing real income.
 
 When income indexing is enabled, active base incomes and candidate income levels
 rise by `(1 + inflation_rate)^(1/12)` monthly. The current baseline has zero inflation
@@ -143,12 +142,12 @@ checks, not an empirical validation of the full model or its segregation outcome
 ## Candidate distributions and selected residents (v0.27)
 
 The active default is initial_population_mode="city_choice". Initialization fills
-720 homes with households that prefer their feasible city lease to the suburban
+630 homes with households that prefer their feasible city lease to the suburban
 option, drawing replacements for rejected candidates. The initial input CSV and
 demographic means describe the potential population; accepted residents can have
 different realized group shares, ages and incomes. The new initial_tenants.csv
 records the actual selected city. Source income means and probabilities are not
 silently changed to obtain these accepted-household statistics. Each candidate uses its own income in the suburban budget. The theoretical candidate mean describes the source population.
-The immigration population base is the target of 720 starting households.
+The immigration population base is the target of 630 starting households.
 
-The active city presets model retirement and household dissolution using a head-age survival schedule. The selected renter households are compared with NYC survey targets. [Lifecycle and calibration equations](economic-review-implementation.md)
+Each standard household retains its age at entry, age-conditioned income and work commute. Apartment and neighborhood tenure continue to advance. Set `economy.tenant_aging_enabled = true` for calendar aging alone. The historical retirement and household-mortality experiment has its own switch, `lifecycle_enabled`, disabled in every supplied preset. [Lifecycle rules](../src/rental_abm/lifecycle.py)

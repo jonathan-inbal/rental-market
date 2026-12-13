@@ -16,7 +16,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 import pandas as pd
 
 from generate_demographics import generate
-from rental_abm.config import DEFAULT_CONFIG_PATH, FOUR_POLICY_SHARES, load_config
+from rental_abm.config import DEFAULT_CONFIG_PATH, STANDARD_TEST_SHARES, FOUR_POLICY_SHARES, load_config
 from rental_abm.demographics import census_spec
 from rental_abm.seed_comparison import plot_average_rent, plot_free_market_rent_vacancy, plot_stacked_welfare, save_seed_comparison, save_seed_variation, save_window_tables
 from rental_abm.storage import write_json
@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--parallel-batches", type=int, default=1, help="Number of policy comparisons to run concurrently")
     parser.add_argument("--buyout-vs-market", action="store_true", help="Compare the free market and 100% stabilized with buyouts")
+    parser.add_argument("--four-policies", action="store_true", help="Use the historical four-policy design")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--save-dir", type=Path)
     args = parser.parse_args()
     seeds = args.seeds
@@ -73,13 +75,24 @@ def main():
         parser.error("A fresh matched city requires an applicant CSV and month-zero matching")
     if min(args.workers, args.months, args.parallel_batches) < 1:
         parser.error("Months, workers and parallel batches must be positive")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
-    root = (args.save_dir or Path(cfg.run.save_dir)).resolve() / f"seed_sweep_{stamp}"
+    if args.buyout_vs_market and args.four_policies:
+        parser.error("Choose only one policy design")
+    shares = FOUR_POLICY_SHARES if args.four_policies else STANDARD_TEST_SHARES
+    coverage = ["--four-policies"] if args.four_policies else []
+    if args.buyout_vs_market:
+        shares = {s: shares[s] for s in ("free_market", "buyout_reset")}
+        coverage = ["--sweep-coverage", "--scenarios", *shares]
+    window = [max(args.months-119, cfg.run.report_burn_in_months+1), args.months]
+    print(f"Policies: {', '.join(shares)} | pricing: {cfg.pricing.quote_reference_rule} / {cfg.pricing.opening_decision_rule} | final window: {window}")
+    if args.dry_run:
+        return
+    stamp = datetime.now().strftime("%Y-%m-%d--%H-%M-%S-%f")
+    root = (args.save_dir or Path(cfg.run.save_dir)).resolve() / f"seed_sweep_{len(shares)}policies_{stamp}"
     root.mkdir(parents=True)
-    shares = {s: FOUR_POLICY_SHARES[s] for s in ("free_market", "buyout_reset")} if args.buyout_vs_market else FOUR_POLICY_SHARES
-    coverage = ["--sweep-coverage", "--scenarios", *shares] if args.buyout_vs_market else ["--four-policies"]
     paired = len(seeds) == 2 and not args.buyout_vs_market
     manifest = dict(status="running", seeds=seeds, immigration_rates=rates, months=args.months,
+                    scenarios=list(shares), final_window=window, quote_reference_rule=cfg.pricing.quote_reference_rule,
+                    opening_decision_rule=cfg.pricing.opening_decision_rule,
                     report_burn_in_months=cfg.run.report_burn_in_months, stabilized_shares=shares, source_config=str(args.config.resolve()),
                     population_draw="Applicant ages, groups and incomes redrawn once with each simulation seed",
                     seed_comparison_statistic=("Percent change relative to first seed; CSV also records raw differences"

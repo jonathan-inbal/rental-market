@@ -34,9 +34,10 @@ def window_surplus(run_folder, first, last):
     """Sum the standard monthly welfare ledger over an inclusive settlement window."""
     import numpy as np
     import pandas as pd
+    from .welfare import period_welfare_totals
     fields = ["consumer_surplus", "producer_surplus", "social_surplus"]
     path = run_folder / "monthly_surplus.csv"
-    ledger = pd.read_csv(path, usecols=["month", *fields], float_precision="round_trip")
+    ledger = pd.read_csv(path, float_precision="round_trip")
     try:
         months = window_rows(ledger, first, last)
     except ValueError as exc:
@@ -46,4 +47,4 @@ def window_surplus(run_folder, first, last):
     if not np.allclose(months.social_surplus, months.consumer_surplus + months.producer_surplus,
                        rtol=1e-12, atol=1e-7):
         raise ValueError(f"Invalid monthly surplus components in {path}")
-    return months[fields].sum().to_dict()
+    return period_welfare_totals(months)

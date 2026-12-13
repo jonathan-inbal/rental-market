@@ -29,9 +29,9 @@ def fixed_information_scores(economy, *, tenant=None, landlord=None):
     return replace(economy, **changes) if changes else economy
 
 
-def initialize_score(agent, role, economy, seed):
+def initialize_score(agent, role, economy, seed, *, reassign=False):
     rule = getattr(economy, f"{role}_information_rule")
-    if agent.information_score is not None:
+    if agent.information_score is not None and not reassign:
         if not 0 <= agent.information_score <= 1:
             raise ValueError(f"Invalid information score for {role} {agent.id}")
         return
@@ -40,6 +40,12 @@ def initialize_score(agent, role, economy, seed):
     lower = getattr(economy, f"{role}_information_min")
     upper = getattr(economy, f"{role}_information_max")
     agent.information_score = SCORE_RULES[rule](information_rng(seed, role, agent.id), lower, upper)
+
+
+def score_summary(agents):
+    values = [agent.information_score for agent in agents if agent.information_score is not None]
+    return dict(count=len(values), minimum=min(values, default=None), maximum=max(values, default=None),
+                mean=sum(values) / len(values) if values else None)
 
 
 def sample_size(population, fraction):

@@ -1,6 +1,12 @@
 """State only. Lease registry is authoritative; tenant apartment_id is a checked index."""
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from itertools import chain
+from typing import TYPE_CHECKING
+from math import isclose
+from .maintenance import DEFAULT_RENOVATION_OPERATING_COST_RULE, construction_bill, last_rent_tax
+
+if TYPE_CHECKING:
+    from .reserve_appraisal import ReserveSchedule
 
 
 @dataclass(frozen=True)
@@ -42,12 +48,15 @@ class Tenant:
     notice_listings: dict[str, int | None] | None = None  # One notice-to-expiry search episode.
 
     quality_center_offset: float | None = None  # Persistent taste in apartment-quality points.
+    age_advances: bool = False
 
     @property
     def departed(self):
         return self.status in ("migrated_out", "priced_out", "entry_rejected", "demographic_exit")
 
     def age_at(self, month: int):
+        if not self.age_advances:
+            return self.head_age
         return None if self.head_age is None else self.head_age + (month-self.age_reference_month)/12
 
     def annuity_income_at(self, month: int) -> float:
@@ -110,10 +119,29 @@ class Apartment:
     reserve_stock: bool = False
     reservation_profit_share: float | None = None
     renovation_target: float | None = None  # Absolute completion quality of a full renovation.
-    construction_upkeep: bool = False
+    construction_upkeep: InitVar[bool | None] = None  # Pre-rule snapshots stored a full-bill flag.
     has_fixed_renovation_history: bool = False
     last_ordinary_renovation_month: int | None = None
     earliest_reentry_month: int | None = None  # Set once per withdrawal, retained in snapshots.
+    pre_renovation_ask: float | None = None  # An alternative for the first feasible post-construction quote.
+    minimum_rental_quality: float = 1.  # Stored with the city so replay uses the same eligibility rule.
+    construction_cost_rule: str = DEFAULT_RENOVATION_OPERATING_COST_RULE
+    last_charged_rent: float | None = None  # Recorded at paid settlement. An opening quote is not a charge.
+
+    def __post_init__(self, construction_upkeep):
+        if construction_upkeep is not None:
+            self.construction_cost_rule = "full" if construction_upkeep else "none"
+
+    def __setstate__(self, state):
+        previous = "full" if state.pop("construction_upkeep", False) else "none"
+        self.__dict__.update({"minimum_rental_quality": 0., "construction_cost_rule": previous, **state})
+
+    def rentable_at(self, quality):
+        return quality > 0 and quality >= self.minimum_rental_quality
+
+    @property
+    def requires_full_renovation(self):
+        return not self.rentable_at(self.quality)
 
     @property
     def is_reserve(self):
@@ -127,13 +155,25 @@ class Apartment:
 
     @property
     def upkeep_due(self):
-        return self.on_market or (self.renovation_end_month is not None and self.construction_upkeep)
+        return self.on_market or (self.renovation_end_month is not None and self.construction_cost_rule == "full")
+
+    def rental_operating_bill(self, tax_rate):
+        if self.renovation_end_month is not None:
+            return construction_bill(self.construction_cost_rule, self.operating_cost, last_rent_tax(tax_rate, self.last_charged_rent))
+        return self.operating_cost if self.on_market else 0.
+
+    def rent_tax_paid(self, tax_rate):
+        if self.renovation_end_month is not None:
+            return construction_bill(self.construction_cost_rule, self.maintenance_rent_surcharge, last_rent_tax(tax_rate, self.last_charged_rent))
+        return self.maintenance_rent_surcharge if self.on_market else 0.
 
     @property
     def state(self):
         if self.is_reserve and self.reserve_first_entry_month is None:
             return "reserve"
-        return "renovating" if self.renovation_end_month is not None else "withdrawn" if self.withdrawn else "on_market"
+        if self.renovation_end_month is not None:
+            return "renovating"
+        return "withdrawn" if self.withdrawn or self.requires_full_renovation else "on_market"
 
     @property
     def on_market(self):
@@ -169,6 +209,7 @@ class Lease:
     renewal_notice_month: int | None = None
     offered_renewal_rent: float | None = None  # None with a notice means no feasible offer.
     market_priced: bool | None = None  # How the current rent was set at signing or last renewal.
+    uncapped_at_signing: bool | None = None  # An actual agreement below a finite cap is informative too.
 
 
 @dataclass
@@ -184,6 +225,8 @@ class PostedRent:
     agreed_rent: float | None = None
     cap_bound: bool = False
     at_cost_floor: bool | None = None  # Private to the owner. Older postings did not record the floor.
+    # Needed only when multiple price announcements share a search round.
+    prior_uncapped_ask: tuple[float, float] | None = None  # (condition, price)
 
 
 
@@ -198,6 +241,13 @@ class RentalRecord:
     regulated: bool
     listing_wait: int | None = None
     market_priced: bool | None = None
+    # Public agreement and execution can fall in different months. A slack
+    # regulated ceiling still allows price discovery on an advertised offer.
+    agreement_month: int | None = None
+    agreement_quality: float | None = None
+    listing_spell_start: int | None = None
+    uncapped_agreement: bool | None = None
+    exposed_rounds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -206,6 +256,8 @@ class ExpiryOutcome:
     apartment_id: str
     regulated: bool
     renewed: bool
+    cause: str = "ordinary"
+    would_renew_without_buyout: bool | None = None
 
 
 @dataclass
@@ -220,6 +272,7 @@ class PendingBuyout:
     execute_month: int
     turnover_cost: float
     escrow: float
+    would_renew_without_buyout: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -229,6 +282,7 @@ class RenovationNotice:
     duration: int
     cost: float
     full_target: float | None = None
+    pre_renovation_ask: float | None = None
 
 
 @dataclass
@@ -285,14 +339,18 @@ class City:
     suburbs_pricing_median: float | None = None
     suburbs_pricing_ratio: float | None = None
     suburbs_median_source: str | None = None
+    suburbs_reference_count: int = 0
+    suburbs_last_listing_month: int | None = None
     income_price_index: float = 1.0
     coethnic_reference_locations: dict[str, str] = field(default_factory=dict)
     renewal_history: list[RentalRecord] = field(default_factory=list)
     posted_rents: dict[int, dict[str, PostedRent]] = field(default_factory=dict)
     reserve_apartments: dict[str, Apartment] = field(default_factory=dict)  # Never admitted to rental stock.
+    reserve_appraisal: "ReserveSchedule | None" = None  # Decision-date estimates for the current model year.
 
     renovation_notices: dict[str, RenovationNotice] = field(default_factory=dict)
     expiry_history: list[ExpiryOutcome] = field(default_factory=list)
+    opening_stock_basis: tuple[float, float] | None = None  # Opening mean condition and fixed upkeep.
 
     def __setstate__(self, state):
         self.__dict__.update({"expiry_history": [], **state})
@@ -300,7 +358,9 @@ class City:
     def physical_units(self):
         return chain(self.apartments.values(), self.reserve_apartments.values())
 
-    def post_listing(self, apartment, rent):
+    def post_listing(self, apartment, rent, *, legal_ceiling=None, cost_floor=None):
+        if apartment.requires_full_renovation:
+            raise ValueError("A full renovation must finish before this apartment can be listed")
         posts = self.posted_rents.setdefault(self.month, {})
         previous = posts.get(apartment.id)
         start = apartment.listing_start_month
@@ -311,12 +371,20 @@ class City:
         if start is None:
             start = self.month
         low = rent
+        prior_uncapped = None
         if previous is not None and previous.listing_start_month == start:
             low = min(rent, previous.rent, previous.lowest_rent if previous.lowest_rent is not None else rent)
+            prior_uncapped = previous.prior_uncapped_ask
+            if not previous.cap_bound and (prior_uncapped is None or previous.rent <= prior_uncapped[1]):
+                prior_uncapped = previous.quality, previous.rent
         apartment.asking_rent = rent
         apartment.last_listing_month = self.month
+        apartment.pre_renovation_ask = None
         posts[apartment.id] = PostedRent(self.month, apartment.id, apartment.neighborhood_id,
-                                         rent, apartment.quality, start, low if low < rent else None)
+                                         rent, apartment.quality, start, low if low < rent else None,
+                                         cap_bound=legal_ceiling is not None and isclose(rent, legal_ceiling, abs_tol=1e-8),
+                                         at_cost_floor=None if cost_floor is None else isclose(rent, cost_floor, rel_tol=0., abs_tol=1e-7),
+                                         prior_uncapped_ask=prior_uncapped)
 
     def committed_tenants(self) -> set[str]:
         return {p.tenant_id for p in [*self.pending, *self.pending_moves]}
@@ -342,12 +410,15 @@ class City:
         assert self.apartments.keys().isdisjoint(self.reserve_apartments)
         for unit in self.reserve_apartments.values():
             assert unit.state == "reserve" and unit.owner_id in self.landlords
+            assert 0 <= unit.quality < float("inf")
             assert not unit.withdrawn and unit.renovation_end_month is None
         for a in self.apartments.values():
-            assert a.quality > 0 and 0 <= a.maintenance_rent_surcharge <= a.operating_cost
+            assert 0 <= a.quality < float("inf") and 0 <= a.maintenance_rent_surcharge <= a.operating_cost
             assert not (a.withdrawn and a.renovation_end_month is not None)
             if a.renovation_end_month is not None:
                 assert a.id not in self.leases and a.renovation_quality_gain > 0
+                if a.requires_full_renovation:
+                    assert a.renovation_target is not None and a.rentable_at(a.renovation_target)
         occupied_tenants = set()
         for aid, lease in self.leases.items():
             assert aid == lease.apartment_id and aid in self.apartments

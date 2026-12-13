@@ -15,6 +15,9 @@ from .report_window import window_surplus
 SUMMARY_PLOTS = {
     "final_rent": ("final_mean_occupied_rent", "Final mean rent", "Monthly rent ($)", "money"),
     "final_quality": ("final_mean_quality", "Final apartment quality", "Mean quality score", "quality"),
+    "vacancy_all": ("mean_market_vacancy_rate", "Mean physical vacancy across all active apartments", "Physically vacant share of active rentals", "percent"),
+    "vacancy_stabilized": ("mean_market_vacancy_rate_stabilized", "Mean physical vacancy among stabilized apartments", "Physically vacant share of active rentals", "percent"),
+    "vacancy_unregulated": ("mean_market_vacancy_rate_unregulated", "Mean physical vacancy among unregulated apartments", "Physically vacant share of active rentals", "percent"),
     "withdrawn_units": ("final_withdrawn", "Apartments withdrawn at the end", "Withdrawn apartments", "count"),
     "outmigration": ("exits", "Households that left the city", "Cumulative exits", "count"),
     "income_change": ("resident_base_income_change", "Change in mean resident income",
@@ -35,46 +38,88 @@ def sweep_policy_names(shares):
     return names
 
 
-def save_welfare_surface(summary, folder, manifest):
-    """Render a grid of simulated outcomes for one policy, seed and accounting window."""
-    rates, scores = manifest["immigration_rates"], manifest["information_scores"]
-    first, last = manifest["surplus_window"]
-    first = max(first, manifest.get("report_burn_in_months", DEFAULT_REPORT_BURN_IN) + 1)
-    if first > last:
-        raise ValueError("The requested surface has no months after the settling period")
-    if not summary.seed.eq(manifest["seed"]).all() or not summary.scenario.eq(manifest["scenario"]).all():
-        raise ValueError("Surface rows must match the requested policy and seed")
+def _surplus_window(manifest):
+    first, last = manifest.get("surplus_window") or (1, manifest["months"])
+    return max(first, manifest.get("report_burn_in_months", DEFAULT_REPORT_BURN_IN) + 1), last
+
+
+def _window_totals(summary, folder, first, last):
+    """Sum the checked monthly ledger once per run for both tables and surfaces."""
+    keys = [key for key in ("seed", "scenario", "information_score", "immigration_rate") if key in summary]
     rows = []
     for run in summary.itertuples(index=False):
         totals = window_surplus(folder / run.run_directory, first, last)
-        rows.append(dict(seed=run.seed, scenario=run.scenario, information_score=run.information_score,
-                         immigration_rate=run.immigration_rate, first_month=first, last_month=last, **totals))
-    results = pd.DataFrame(rows).sort_values(["immigration_rate", "information_score"])
-    grid = results.pivot(index="immigration_rate", columns="information_score", values="social_surplus")
-    if list(grid.index) != rates or list(grid.columns) != scores or grid.isna().any().any():
-        raise ValueError("A welfare surface requires every requested rate/score combination")
-    results.to_csv(folder / "welfare_surface.csv", index=False)
+        rows.append({**{key: getattr(run, key) for key in keys}, "first_month": first,
+                     "last_month": last, "months": last-first+1, **totals})
+    return pd.DataFrame(rows)
+
+
+def save_welfare_surface(summary, folder, manifest):
+    """Regenerate the surface directly from the saved household and owner welfare accounts."""
+    first, last = _surplus_window(manifest)
+    if first > last:
+        raise ValueError("The requested surface has no months after the settling period")
+    totals = _window_totals(summary, folder, first, last)
+    return _plot_welfare_surface(totals, folder, manifest)
+
+
+def _plot_welfare_surface(totals, folder, manifest):
+    rates, scores = manifest["immigration_rates"], manifest["information_scores"]
+    # Older single-policy surface archives store a scalar policy and coverage.
+    if "scenarios" in manifest:
+        policies, shares = manifest["scenarios"], manifest["stabilized_shares"]
+    else:
+        policies = [manifest["scenario"]]
+        shares = {policies[0]: manifest["stabilized_share"]}
+    if len(set(rates)) < 2 or len(set(scores)) < 2:
+        raise ValueError("A welfare surface needs at least two distinct values on each axis")
+    if totals.empty or not totals.seed.eq(manifest["seed"]).all():
+        raise ValueError("Surface rows must match the requested seed")
+    keys = ["scenario", "immigration_rate", "information_score"]
+    expected = pd.MultiIndex.from_product([policies, rates, scores], names=keys)
+    indexed = totals.set_index(keys)
+    if (not indexed.index.is_unique or not expected.is_unique
+            or not indexed.index.sort_values().equals(expected.sort_values())):
+        raise ValueError("A welfare surface requires exactly one run for every requested policy, rate and score")
+    results = indexed.reindex(expected)
+    columns = ["seed", "scenario", "information_score", "immigration_rate", "first_month", "last_month",
+               "consumer_surplus", "producer_surplus", "social_surplus"]
+    results.reset_index().to_csv(folder / "welfare_surface.csv", columns=columns, index=False)
+
+    names = sweep_policy_names(shares)
+    first, last = _surplus_window(manifest)
     x, y = np.meshgrid(scores, 100 * np.asarray(rates))
-    z = grid.to_numpy() / 1e6
-    fig = plt.figure(figsize=(10, 8))
-    ax = fig.add_subplot(projection="3d")
-    fig.subplots_adjust(left=.05, right=.92, bottom=.12, top=.87)
-    fig.text(.08, .945, "Social welfare by information and immigration", fontsize=20,
-             weight="bold", color="#243449")
-    fig.text(.08, .90, f"{NAMES[manifest['scenario']]}  ·  {manifest['stabilized_share']:.0%} coverage"
-             f"  ·  Months {first}–{last}  ·  Seed {manifest['seed']}", fontsize=11, color="#465668")
-    ax.plot_surface(x, y, z, cmap="viridis", edgecolor="#355661", linewidth=.65, alpha=.83,
-                    rcount=len(rates), ccount=len(scores))
-    ax.scatter(x.ravel(), y.ravel(), z.ravel(), s=23, color="#152C39", depthshade=False)
-    ax.set_xticks(scores, [f"{s:g}" for s in scores])
-    ax.set_yticks(100 * np.asarray(rates), [f"{r*100:g}%" for r in rates])
-    ax.set_xlabel("Shared information score", labelpad=11)
-    ax.set_ylabel("Annual potential immigration", labelpad=13)
-    ax.set_zlabel("Social welfare ($ millions)", labelpad=10)
-    ax.view_init(elev=25, azim=-55)
-    ax.set_box_aspect((1.15, 1, .8))
-    fig.text(.08, .055, "Each dot is one simulation. The surface connects adjacent settings.",
-             color="#465668", fontsize=10)
+    millions = results.social_surplus / 1e6
+    low, high = millions.min(), millions.max()
+    pad = .05*(high-low) if high > low else max(.01, .025*abs(low))
+    norm = Normalize(low-pad, high+pad)
+    cols = min(3, len(policies))
+    rows = (len(policies)+cols-1)//cols
+    fig = plt.figure(figsize=(6.4*cols+1., 5.4*rows+1.4))
+    fig.subplots_adjust(left=.035, right=.94, bottom=.15, top=.79, wspace=.28, hspace=.4)
+    fig.text(.05, .94, "Social welfare by information and immigration", fontsize=19, weight="bold", color="#243449")
+    fig.text(.05, .875, f"Cumulative consumer and producer surplus  ·  Months {first}–{last}  ·  Seed {manifest['seed']}",
+             fontsize=11, color="#465668")
+    for i, policy in enumerate(policies, 1):
+        # Reindexing above fixes both coordinates, including nonuniform grids.
+        z = millions.loc[policy].to_numpy().reshape(len(rates), len(scores))
+        ax = fig.add_subplot(rows, cols, i, projection="3d")
+        ax.plot_surface(x, y, z, cmap="viridis", norm=norm, edgecolor="#355661", linewidth=.65,
+                        alpha=.86, rcount=len(rates), ccount=len(scores))
+        ax.scatter(x.ravel(), y.ravel(), z.ravel(), s=20, color="#152C39", depthshade=False)
+        ax.set_title(names[policy], fontsize=12, fontweight="bold")
+        ax.set_xticks(scores, [f"{s*100:g}%" for s in scores])
+        ax.set_yticks(100*np.asarray(rates), [f"{r*100:g}%" for r in rates])
+        ax.set_xlabel("Tenant and landlord information", labelpad=9)
+        ax.set_ylabel("Annual potential immigration", labelpad=9)
+        ax.set_zlabel("Social welfare ($ millions)", labelpad=6)
+        ax.set_zlim(norm.vmin, norm.vmax)
+        ax.view_init(elev=25, azim=-55)
+        ax.set_box_aspect((1.15, 1, .8))
+    caption = "Each dot is one simulation. The surface connects adjacent settings."
+    if len(policies) > 1:
+        caption += " Panels use the same welfare scale."
+    fig.text(.05, .06, caption, color="#465668", fontsize=10)
     return save_figure(fig, folder / "welfare_surface", source=folder)
 
 
@@ -94,18 +139,17 @@ def save_sweep_reports(summary, experiment, manifest, *, batch_plots=True):
     save_surplus_matrices(summary, experiment, rates, information, utility_reference=utility_reference,
                           expected=manifest["stabilized_shares"], names=names)
     save_cumulative_surplus_tables(summary, experiment, manifest, utility_reference)
-    if manifest.get("surplus_window"):
-        first, last = manifest["surplus_window"]
-        first = max(first, manifest.get("report_burn_in_months", DEFAULT_REPORT_BURN_IN) + 1)
+    if manifest.get("surplus_window") or manifest.get("response_surface"):
+        first, last = _surplus_window(manifest)
         if first > last:
+            if manifest.get("response_surface"):
+                raise ValueError("The requested surface has no months after the settling period")
             return
-        rows = []
-        for run in summary.itertuples(index=False):
-            rows.append(dict(immigration_rate=run.immigration_rate, information_score=run.information_score,
-                             scenario=run.scenario, months=last-first+1,
-                             **window_surplus(experiment / run.run_directory, first, last)))
-        save_cumulative_surplus_tables(pd.DataFrame(rows), experiment, manifest, utility_reference,
-                                      window=(first, last))
+        totals = _window_totals(summary, experiment, first, last)
+        if manifest.get("surplus_window"):
+            save_cumulative_surplus_tables(totals, experiment, manifest, utility_reference, window=(first, last))
+        if manifest.get("response_surface"):
+            _plot_welfare_surface(totals, experiment, manifest)
 
 
 def save_cumulative_surplus_tables(summary, experiment, manifest, utility_reference, *, window=None):
@@ -191,6 +235,8 @@ def plot_sweep(summary, folder, rates, information, *, names=NAMES):
     columns = min(2, len(information))
     rows = (len(information) + columns - 1) // columns
     for filename, (outcome, title, ylabel, axis_type) in SUMMARY_PLOTS.items():
+        if outcome not in summary:  # Summaries saved before the statistic was introduced.
+            continue
         fig, axes = plt.subplots(rows, columns, figsize=(5.3*columns + .7, 3.0*rows + 1.5),
                                  sharex=True, sharey=True, squeeze=False, layout="constrained")
         fig.get_layout_engine().set(rect=(.01, .065, .98, .92))
@@ -215,6 +261,8 @@ def plot_sweep(summary, folder, rates, information, *, names=NAMES):
                 ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:,.0f}"))
             elif axis_type == "count":
                 ax.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=2))
+            elif axis_type == "percent":
+                ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{100*value:g}%"))
         for ax in list(axes.flat)[len(information):]:
             ax.set_visible(False)
         if handles:

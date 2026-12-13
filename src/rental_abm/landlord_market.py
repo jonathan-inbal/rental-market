@@ -1,12 +1,14 @@
 """Point-in-time, owner-specific neighborhood evidence shared by fitting and decisions."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import cached_property
 from math import log, log1p
 from typing import NamedTuple
 
 import numpy as np
 
 from .information import information_rng, sample_size
+from .condition_pricing import ConditionMarket
 
 
 class Observation(NamedTuple):
@@ -134,6 +136,7 @@ class MarketMonth:
                                for records in areas.values() for r in records}
         self.evidence_by_subject = {}
         self.pricing = pricing
+        self.condition = None
         self.history = history or {}
         self.history_ids = {r.unit for rows in self.history.values() for r in rows}
         self.observed_units.update(self.history_ids)
@@ -155,7 +158,7 @@ class MarketMonth:
         return {area: sorted(rows, key=lambda r: r.unit) for area, rows in vacant.items()}
 
     @classmethod
-    def from_city(cls, city, config, *, as_of=None):
+    def from_city(cls, city, config, *, as_of=None, regulated=None):
         t = city.month if as_of is None else as_of
         latest = {}
         # Both histories are chronological. Exclude this month's transactions.
@@ -177,11 +180,16 @@ class MarketMonth:
             contracts[unit.neighborhood_id].append(Observation(aid, unit.quality, lease.rent))
         p, e = config.pricing, config.economy
         history = listing_history(city, t, p.listing_history_months) if p.quote_reference_rule == "listing_price_buckets" else None
-        return cls(t, config.run.seed, signed, vacant, Counter(u.neighborhood_id for u in city.apartments.values()),
+        market = cls(t, config.run.seed, signed, vacant, Counter(u.neighborhood_id for u in city.apartments.values()),
                    contracts=contracts, band=config.pricing.comparable_quality_band, adjustment=config.pricing.comparable_quality_adjustment,
                    core=city.core_neighborhood_id or config.economy.core_neighborhood_id,
                    price_index=(1+config.economy.inflation_rate)**(city.month/12), pricing=p, history=history,
                    quality_range=(e.minimum_quality, e.maximum_quality or max(10., e.minimum_quality)))
+        if p.quote_reference_rule == "condition_buckets":
+            if regulated is None:
+                regulated = lambda u: u.stabilized and config.run.scenario != "free_market"
+            market.condition = ConditionMarket(city, config, t, vacant, regulated)
+        return market
 
     def sample(self, role, owner, area, score):
         key = role, owner, area, score
@@ -197,6 +205,8 @@ class MarketMonth:
 
     def refresh_listing_inventory(self, city):
         """Freeze live asks after moves and construction, before any owner reprices."""
+        if self.condition is not None:
+            return False  # Every decision this month uses the same pre-posting condition snapshot.
         vacant = self.vacancies(city, self.month)
         if self.vacant == vacant:
             return False
@@ -210,6 +220,19 @@ class MarketMonth:
 
     def evidence(self, owner, area, score, unit_id, quality, fallback):
         score = 1. if score is None else score
+        if self.condition is not None:
+            market = self.condition
+            subject = None if unit_id in market.unobserved_reserves else unit_id
+            key = owner, area, score, market.units[unit_id][2], subject, quality
+            if key not in self.evidence_by_subject:
+                comps = market.peers(owner, area, score, unit_id)
+                ask, src, deal, _ = market.references(owner, area, score, unit_id, quality)
+                vacancy, seen = market.vacancy(owner, area, score, unit_id)
+                n = sum(comps.asks.counts)
+                ref = ListingReference(ask, n, src, None, ask) if n else None
+                self.evidence_by_subject[key] = Evidence(max(.01, deal), max(.01, ask), len(comps.agreements),
+                    seen, seen, 0., vacancy, deal > 0, deal, core=area == self.core, listing_reference=ref)
+            return self.evidence_by_subject[key]
         # Excluding an unobserved subject cannot remove a comparable. Dormant
         # units of the same owner often request exactly the same information.
         subject = unit_id if unit_id in self.observed_units else None
@@ -299,12 +322,26 @@ class MarketMonth:
                         fast_odds,log(low/base),self.price_index,
                         self.listing_reference(owner, area, score, unit_id, quality))
 
+    @cached_property
+    def _assessment_cache(self):
+        # Outstanding contracts are frozen for the life of this market snapshot.
+        return {r.unit for rows in self.contracts.values() for r in rows}, {}
+
     def assessment(self, owner, area, score, unit_id, quality, share, fallback):
         # The actual periodic assessment uses all outstanding contracts within one
         # quality point. The owner forecasts it from its visible fraction of those contracts.
-        sample = self.sample("assessment", owner, area, 1. if score is None else score)
-        rents = [r.rent for r in sample if r.unit != unit_id and abs(r.quality-quality) <= 1.]
-        return share*sum(rents)/len(rents) if rents and share else (fallback if share else 0.)
+        if not share:
+            return 0.
+        score = 1. if score is None else score
+        contract_ids, samples = self._assessment_cache
+        subject = unit_id if unit_id in contract_ids else None
+        key = owner, area, score, subject, quality
+        if key not in samples:
+            sample = self.sample("assessment", owner, area, score)
+            rents = [r.rent for r in sample if r.unit != subject and abs(r.quality-quality) <= 1.]
+            samples[key] = sum(rents), len(rents)
+        total, count = samples[key]
+        return share*total/count if count else fallback
 
     def occupied_reference(self, contracts, quality):
         matches = [r.rent for r in contracts if abs(r.quality-quality) <= self.band]

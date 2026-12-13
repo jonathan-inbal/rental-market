@@ -13,7 +13,7 @@
 \allowdisplaybreaks
 \title{Mathematical specification of the rental housing market model}
 \author{Technical appendix to the agent-based model}
-\date{Standard five-policy specification, 12 December 2026}
+\date{Standard five-policy specification, 13 December 2026}
 \begin{document}
 \maketitle
 
@@ -23,7 +23,7 @@
 \appendix
 
 \section{Experiment and notation}\label{sec:design}
-At $t=0$, 720 households occupy 900 admitted rental units. Another 900 physical dwellings are held in an alternative use. There are nine neighborhoods and 90 landlords. The model takes 360 monthly steps. The default comparison uses seed 73129 and annual potential immigration of 7\% of the opening household count. These values are supplied by \path{scripts/run_experiments.py} over the standard city TOML, whose stand-alone seed and immigration settings are 123 and 10\%. The five arms share an already matched opening city and thereafter make independent decisions under their respective rules.
+At $t=0$, 630 households occupy 900 admitted rental units. Another 900 physical dwellings are dormant and require full conversion. There are nine neighborhoods and 90 landlords. The model takes 360 monthly steps. The default comparison uses seed 73129 and annual potential immigration of 7\% of the opening household count. These values are supplied by \path{scripts/run_experiments.py} over the standard city TOML, whose stand-alone seed and immigration settings are 123 and 10\%. The five arms share an already matched opening city and thereafter make independent decisions under their respective rules.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}X c l c@{}}
@@ -47,8 +47,8 @@ Symbol & Meaning and units\\
 \midrule
 $i,j,n,o,S$ & Household, dwelling, neighborhood, owner and suburban alternative\\
 $t,k,H$ & Simulation month, future month offset and decision horizon in months\\
-$q_j,\ R_j,\ Y_i$ & Physical quality on $[1,10]$, monthly rent and monthly household income\\
-$F(q), A_j, K_j$ & Monthly fixed upkeep, rent assessment and combined active operating cost\\
+$q_j,\ R_j,\ Y_i$ & Physical condition on $[0,10]$ (rentable from 1), monthly rent and monthly household income\\
+$F(q), A_j, K_j$ & Monthly fixed upkeep, rent-based tax and combined active operating cost\\
 $D_n,\ Y_t^*$ & Neighborhood desirability and opening resident income reference\\
 $v,\ A_H$ & Monthly discount factor and present value of a unit monthly annuity\\
 \bottomrule
@@ -68,13 +68,13 @@ A recurring dollar paid for 36 months is worth $A_{36}$ today. Forecasts keep th
 The nine neighborhoods form a \(3\times3\) grid. Neighborhood \(N_{k+1}\)
 has coordinates \((k\bmod 3,\lfloor k/3\rfloor)\), \(k=0,\ldots,8\).
 The core is \(N_5\). Each neighborhood has intrinsic desirability 5, 100
-opening rentals and 100 potential rentals in an alternative use. The
+opening rentals and 100 dormant conversion units. The
 generator cycles through neighborhoods when assigning the 900 original
 units and draws their initial qualities independently from
 \(\mathrm{Uniform}[3,7)\). Quality is continuous. A unit with opening
 quality \(5.4\) retains its fractional component after a one-point upgrade
 or deterioration unless it reaches a bound. Each reserve unit starts at
-quality 1 in its corresponding original unit's neighborhood.
+condition 0 in its corresponding original unit's neighborhood. The minimum habitable condition is 1.
 
 One seeded permutation of the original unit IDs, obtained by sorting
 SHA-256 keys built from the run seed and unit ID, allocates consecutive
@@ -144,7 +144,7 @@ The first normalization fixes group sample means before residential
 selection. The second fixes population means in expectation and
 preserves dispersion even when one new household is drawn at a time.
 Within an age--group cell the latter law is a shifted lognormal.
-City residents' group means can change through selection and retirement.
+City residents' group means can change through entry, migration and buyout installments.
 
 The count series uses both sexes (\texttt{SEX=0}) and the
 \texttt{POPESTIMATE2024} column. It supplies a national adult age proxy
@@ -159,7 +159,7 @@ See the Census Bureau's
 and \href{https://www2.census.gov/library/publications/2025/demo/acsbr-025.pdf}{2024 ACS household-income report, Appendix Table~3}.
 
 \subsection{Workplaces and commuting network}
-Assign workplaces separately to the 720 original applicants and 90 owners.
+Assign workplaces separately to the 630 original applicants and 90 owners.
 For a cohort of size \(n\), assign \(\lfloor0.75n+0.5\rfloor\) workplaces
 to the core, cycle the balance through the eight peripheral areas in ID
 order and randomly permute this list across the cohort. This gives 540
@@ -183,24 +183,27 @@ run. The symmetric one-way time matrix \(T\) in minutes is
  T_{sc}&=90,\qquad T_{sh}=60 .
 \end{align*}
 Here the norm applies to grid coordinates. This direct routing rule sends
-nonadjacent peripheral trips through the core. The utility calculation
-uses zero commuting minutes for retired households.
+nonadjacent peripheral trips through the core. The standard model assigns the work commute throughout residence.
 
 \subsection{Month-zero matching and subsequent migration}
-The opening city is filled by voluntary sequential matching. The 720 original source templates store the joint base tastes specified in Section~\ref{sec:household-math}. Each additional applicant,
+The opening city is filled by voluntary sequential matching. The 630 original source templates store the joint base tastes specified in Section~\ref{sec:household-math}. Each additional applicant,
 both at initialization and later, samples one template with replacement
 for the joint base taste pair, draws fresh group, age and income via
 equation~\eqref{eq:pop-income}, and receives its own persistent
-preference, information, workplace and lifecycle draws.
+preference, information and workplace draws.
 
 \begin{enumerate}
-\item Start with 900 vacant originals. The opening ask is twice fixed
-upkeep, subject to a feasible legal and pricing interval. All original
-qualities lie in the flat upkeep band of the standard city, yielding
-\(2\times \$450=\$900\) per month at opening. All 900 initial asks have this value across the opening quality range. The input neighborhood reference
-levels (\$1,100 in the core and \$500 elsewhere, per quality point) do
-not determine these opening asks.
-\item Target \(N_0=720\) willing residents. At the beginning of a round,
+\item Start with 900 vacant originals. Let $\bar F_0$ and $\bar q_0$ be the
+mean fixed monthly upkeep and mean physical condition across habitable original rentals. For unit $j$ with condition $q_j$ and fixed upkeep $F_j$, the opening target is
+\begin{equation}
+ \label{eq:month-zero-target}
+ T_{j,0}=\max\{F_j,\;m_0\bar F_0+\beta_0(q_j-\bar q_0)\},\qquad
+ m_0=2,\quad \beta_0=\$50\text{ per month per condition point}.
+\end{equation}
+The standard stock has $\bar F_0=\$440.09$ and $\bar q_0=5.0903$.
+Conditions 3 and 7 give targets of \$775.66 and \$975.66 per month.
+Apply the applicable price limits and draw the posted ask using equation~\eqref{eq:posted-opening-ask}.
+\item Target \(N_0=630\) willing residents. At the beginning of a round,
 draw enough new candidates to cover the remaining shortfall after
 counting unprocessed applicants. Refresh the resident composition and
 suburban price, then visit applicants in uniformly random order.
@@ -209,17 +212,16 @@ vacancies still available, irrespective of their information score.
 At this stage neighborhood income adjustments are held at zero during
 each within-round search.
 \item A candidate signs the highest-valued city option in their sample
-if its 36-month value is finite and exceeds their suburb value by
+if its value over the offered opening term is finite and exceeds their suburb value by
 \(10^{-6}\). Ties between city options use the first maximizer in sample
-order. The signed unit immediately leaves the available pool. The first
-lease term is uniform on the integers \(1,\ldots,12\) months. Unsuccessful
+order. The signed unit immediately leaves the available pool. The term is drawn before the comparison, uniformly on the integers \(1,\ldots,12\) months. Unsuccessful
 applicants are archived. Opening decisions take place without advancing
 the clock.
 \item At the end of each round, recompute composition, income-linked
 desirability, utility reference incomes and suburban rent using the
 provisional allocation. Release a tentative lease if the household's
 suburb value now exceeds its current-home value by \(10^{-6}\). Retain
-other accepted leases and repeat until there are 720 residents and no
+other accepted leases and repeat until there are 630 residents and no
 further refusals. Failure to clear within 240 rounds raises an error.
 The standard configuration keeps opening asks fixed throughout these
 rounds and does not run a separate city-to-city rematching round.
@@ -227,7 +229,7 @@ rounds and does not run a separate city-to-city rematching round.
 median of locally signed rent divided by unit quality, using remaining
 local advertised rent-to-quality ratios when it has no signings, and
 retaining the prior reference if both samples are empty. Record the
-opening maintenance assessment, create the reserve rights and initialize
+opening rent-based tax assessment if enabled, create the reserve rights and initialize
 the remaining offers for the first rental month.
 \end{enumerate}
 
@@ -240,43 +242,17 @@ conditional on the initial template count \(N_0\). Starting with \(f_0=0\),
  f_t=\max(0,z_t-M_t).
  \label{eq:pop-arrivals}
 \end{equation}
-At the standard comparison rate \(m=0.07\), this yields 4.2 prospective
-households per month on average and 1,512 over 360 months. Their entry
+At the standard comparison rate \(m=0.07\), this yields 3.675 prospective
+households per month on average and 1,323 over 360 months. Their entry
 depends on available homes and their choices. The input data schedule
-zero additional fixed entrants. Unsuccessful prospects are archived as
-\texttt{entry\_rejected}. Residents leaving for the suburbs are archived
-as \texttt{migrated\_out}, residents unable to afford a feasible home or
-the suburb option as \texttt{priced\_out}, and household mortality as
-\texttt{demographic\_exit}. Terminal records retain the last observed state.
+zero additional fixed entrants. After opening, a prospect who chooses the suburbs is recorded as \texttt{entry\_rejected}. A prospect who can afford neither a visible city lease nor the suburbs is recorded as \texttt{priced\_out} and never enters city occupancy. A resident leaving for the suburbs is \texttt{migrated\_out}. A forced resident exit without an affordable destination is \texttt{priced\_out}. Terminal records retain the last observed state.
 
-\subsection{Ageing, income and demographic exit}
-For an arrival at month \(t_i\) with age \(A_i\), age at month \(t\) is
-\(A_i+(t-t_i)/12\). Retirement occurs at \(r_i=t_i+
-\max(0,\lceil12(65-A_i)\rceil)\). For those entering before 65, base
-income is \(y_i^0\) for \(t<r_i\) and \(0.70y_i^0\) thereafter. An
-already retired entrant retains their age-conditioned draw. Retirement
-ends commuting in either case. Total monthly income additionally includes
-all active buyout income installments. Real base-income trend and
-inflation are both zero in the standard model.
-
-Let \(q_x=(q_{x,\mathrm{male}}+q_{x,\mathrm{female}})/2\) be the
-annual death probability at integer age \(x\). Draw one
-\(E_i\sim\mathrm{Exponential}(1)\) at entry. For month \(j\geq0\)
-after arrival, set
-\[
- \lambda_{ij}=-\tfrac1{12}\log\bigl(1-q_{\lfloor A_i+j/12\rfloor}\bigr).
-\]
-Schedule the demographic exit at the first \(t_i+k\), \(k\geq1\), for
-which \(\sum_{j=0}^{k-1}\lambda_{ij}\ge E_i\), or upon reaching 120
-years if earlier. A scheduled death ends the household's tenancy and
-releases any reserved unit. The annual probabilities for ages 18--119
-are frozen in \path{src/rental_abm/lifecycle.py} and use the US Social
-Security area's 2023 period table, with equal sex weights.
-See the \href{https://www.ssa.gov/oact/STATS/table4c6.html}{Social Security Administration period life table}.
+\subsection{Household age and income}
+For a household entering at $t_i$ with sampled age $A_i$, default age at every $t$ is $A_i$. Its base income remains the age-conditioned entry draw at zero inflation. The standard model schedules no retirement, age-related income cut, commute cessation or demographic death. Apartment and neighborhood tenure advance each month and use the household's age in their utility weights. Buyout installments enter income for their contracted duration. For the optional aging-only rule, $A_i(t)=A_i+(t-t_i)/12$. This changes the reported age, band and attachment weight only. The separate archived lifecycle experiment explicitly enables retirement and an age-specific household exit hazard.
 
 \paragraph{Reproducing a particular draw.}
-The distributed stock and original 720 applicants are fixed CSV inputs in
-\path{data/city_900_units_720_households/}. Their generator uses seed
+The distributed stock and original 630 applicants are fixed CSV inputs in
+\path{data/city_900_units_630_households/}. Their generator uses seed
 456, and a separate \texttt{SeedSequence([456,2024])} for demographics.
 Changing the simulation seed changes the matching order, sampled homes,
 ownership, regulatory assignment, subsequent draws and keyed attributes
@@ -290,7 +266,7 @@ identify the particular realization.
 
 \section{Housing stock, management costs and the suburban market}\label{sec:environment}
 \subsection{Quality, wear and construction}
-At initialization, each unit independently receives a wear age uniform on the integers $0,\ldots,119$. After $120-\text{age}$ months, and every 120 months thereafter, set $q\leftarrow\max(1,q-1)$. This clock runs through vacancy, withdrawal, dormancy and construction. Wear due on a handover month precedes the improvement. An ordinary improvement adds its gain to handover quality. A full renovation sets quality to its chosen absolute target. Neither operation restarts the wear clock. Individual qualities and quality changes can therefore be fractional even though full-renovation targets are integers.
+The stock consists of a single class of dwelling. The score $q$ measures physical condition on the same scale for every unit. At initialization, each unit independently receives a wear age uniform on the integers $0,\ldots,119$. After $120-\text{age}$ months, and every 120 months thereafter, set $q\leftarrow\min(q,\max(1,q-1))$. This preserves condition 0 during dormancy and construction and prevents wear from improving a unit already below 1. The clock runs through vacancy, withdrawal, dormancy and construction. Wear due on a handover month precedes the improvement. An ordinary improvement adds its gain to handover quality. A full renovation sets quality to its chosen absolute target. Neither operation restarts the wear clock. Individual qualities and quality changes can therefore be fractional even though full-renovation targets are integers.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}X l r r@{}}
@@ -303,7 +279,7 @@ Full, target $Q\in\{4,\ldots,10\}$ & $C(Q)$ below & 8 months & 240 months\\
 \bottomrule
 \end{tabularx}
 \end{center}
-Ordinary projects cannot exceed quality 10. Their first eligibility is uniform on integers 1 through 120. Subsequent ordinary starts must be at least 120 months apart. A full renovation can start at any eligible vacancy or announced expiry with $Q>q$, independently of the ordinary clock. With $n=Q-4$ the invoice in dollars is
+Ordinary projects require starting condition $q\ge1$ and cannot exceed quality 10. For $0\le q<1$ the only eligible work is a full renovation. Their first eligibility is uniform on integers 1 through 120. Subsequent ordinary starts must be at least 120 months apart. A full renovation can start at any eligible vacancy or announced expiry with $Q>q$, independently of the ordinary clock. With $n=Q-4$ the invoice in dollars is
 \begin{equation}
  C(Q)=100{,}000+10{,}000n+2{,}500n(n+1).
 \end{equation}
@@ -314,24 +290,25 @@ With the standard \$200 base, the fixed monthly upkeep in dollars is
 \begin{align}
  F(q)&=200(2.25)[1+p(q)],\\
  p(q)&=\begin{cases}
- 0.10+\frac{101}{360}(3-q)^2,&1\le q\le3,\\
- 0,&3<q\le7,\\
- \frac{5}{81}(q-7)^2,&7<q\le10.
+ 0.10+\frac{101}{360}(3-q)^2,&0\le q\le3,\\
+ 0,&3<q\le4,\\
+ -(q-4)/54,&4<q\le10.
  \end{cases}\label{eq:fixed-cost}
 \end{align}
-For example, $F(1)=1000$, $F(3)=495$, $F(5)=450$ and $F(10)=700$. The low-quality band includes its boundary, so upkeep drops from \$495 at 3 to \$450 just above 3. The opening proposal is $2F(q)$.
+For example, $F(0)=1631.25$, $F(1)=1000$, $F(3)=495$, $F(4)=450$, $F(7)=425$ and $F(10)=400$. The low-quality band includes its boundary, so upkeep drops from \$495 at 3 to \$450 just above 3. Equation~\eqref{eq:month-zero-target} uses these costs for the habitable original stock.
 
-Let $\mathcal L_{jt}$ contain all outstanding leases in $n(j)$ with current unit quality in $[q_j-1,q_j+1]$, including the subject's contract if eligible. At opening after matching and at each annual reassessment,
+Let $\mathcal L_{jt}$ contain all outstanding leases in $n(j)$ with current unit quality in $[q_j-1,q_j+1]$, including the subject's contract if eligible. The tax rate $\tau$ (\texttt{economy.tax\_rate}) defaults to zero. For active rentals, at opening after matching and at each annual reassessment, monthly tax is
 \begin{equation}
  A_{jt}=
  \begin{cases}
- 0.15\,|\mathcal L_{jt}|^{-1}\sum_{\ell\in\mathcal L_{jt}}R_{\ell t},&|\mathcal L_{jt}|>0,\\
- A_{j,t-1},&|\mathcal L_{jt}|=0 .
+ 0,&\tau=0,\\
+ \tau\,|\mathcal L_{jt}|^{-1}\sum_{\ell\in\mathcal L_{jt}}R_{\ell t},&\tau>0,\quad |\mathcal L_{jt}|>0,\\
+ A_{j,t-1},&\tau>0,\quad |\mathcal L_{jt}|=0 .
  \end{cases}
 \end{equation}
-The initial carried amount is zero. Each original unit with a qualifying \$900 opening lease receives a \$135 monthly assessment. Quality-1 reserve units begin with zero assessment because the opening occupied stock contains no unit within one quality point. Between reviews the assessment is fixed. The city computes actual bills from all qualifying leases. Owners forecasting future assessments see sampled evidence. The active cost is $K_{jt}=F(q_{jt})+A_{jt}$. It accrues to leased units, active vacancies (including reservations) and fixed-price projects under construction. A withdrawn dwelling costs \$100 per month. A never-admitted right costs zero while dormant.
+The initial carried amount is zero. For example, comparable monthly rent of \$880 gives a monthly tax of \$0 at the standard rate or \$132 at $\tau=0.15$. Condition-0 reserve units begin with zero assessment because the opening occupied stock contains no unit within one quality point. Between reviews the assessment is fixed. The city computes actual bills from all qualifying leases. Owners forecasting future assessments see sampled evidence. The active cost is $K_{jt}=F(q_{jt})+A_{jt}$. It accrues to leased units and active vacancies (including reservations). Let $R_j^{\rm paid}$ be the last monthly rent actually charged on unit $j$, using zero before its first paid settlement. During renovation the monthly operating bill is $\tau R_j^{\rm paid}$, with zero fixed upkeep. An opening ask or a signed future reservation supplies no tax base. At handover, $K_{jt}=F(q_{jt})+A_{jt}$ again applies even during vacancy. A withdrawn dwelling costs \$100 per month. A never-admitted right costs zero while dormant.
 
-Each unit has a persistent reservation-profit share $\rho_j$, uniform on $[0.10,0.40]$ for original stock and on $[0.50,2.00]$ for reserve stock. The alternative use yields an imputed monthly value $O_j=\rho_j F(q_j)$ for decision comparisons. It is an opportunity value and supplies no spendable cash. A reserve dwelling joins admitted stock permanently on direct entry or on the start of an admitted construction project. An admitted dwelling can subsequently be occupied, vacant, under construction or withdrawn.
+Original stock has a persistent reservation-profit share $\rho_j\sim U[0.10,0.40]$, an imputed monthly outside-use value of $\rho_j F(q_j)$. For standard reserve stock $\rho_j=0$ at every condition. A new reserve begins at $q=0$. Leaving it dormant yields zero. The owner can pay for a full conversion to a target in $\{4,\ldots,10\}$ when its 240-month incremental NPV is positive. Admission occurs at construction start. The first possible listing is eight months later at handover. The unit incurs zero fixed upkeep during construction and the never-let unit has zero construction tax. After conversion it follows ordinary upkeep, vacancy and withdrawal rules.
 
 \subsection{Neighborhood and suburban alternatives}
 For residents physically housed in $n$ let $\overline{Y}_{nt}$ denote mean monthly income including outstanding buyout installments. At the final opening evaluation and subsequent neighborhood updates, set
@@ -340,7 +317,11 @@ For residents physically housed in $n$ let $\overline{Y}_{nt}$ denote mean month
 \end{equation}
 Use 5 if the neighborhood is empty or the income ratio is undefined. The base 5 applies in every neighborhood. The denominator after opening is the initial resident mean indexed by inflation, which is zero. The process refreshes residents, group shares and income composition before search and after settlement choices. Individual search decisions within a single queue use the shared neighborhood snapshot.
 
-The suburban alternative has unlimited capacity. Its permanent physical bundle is the arithmetic mean of opening original-unit qualities and the unit-weighted mean of their opening neighborhood attributes. Its desirability is consequently 5. Suburban prices vary monthly. Let $J_t$ be the admitted stock (including withdrawn and renovating units), $L_t$ the number of paid leases at the pre-search pricing snapshot and $o_t=L_t/J_t$. Let $M_t$ be the median active contract rent among leases whose most recent rent-setting transaction was market priced. This includes freely priced vacancy resets in regulated units. A capped renewal changes a contract's classification. If the sample is empty, carry forward the last observed active-market median, or use the original units' mean opening rent until a median has been observed.
+The suburban alternative has unlimited capacity. Its permanent physical bundle is the arithmetic mean of opening original-unit qualities and the unit-weighted mean of their opening neighborhood attributes. Its desirability is consequently 5. Suburban prices vary monthly. Let $J_t$ be the admitted stock (including withdrawn and renovating units), $L_t$ the number of paid leases at the pre-search pricing snapshot and $o_t=L_t/J_t$. Let $\mathcal S_t$ contain every distinct public vacancy spell with an advertised rent in months $\max(0,t-11),\ldots,t$, across all neighborhoods and regulatory classes. For spell $s$ let $u_s$ be its latest observed listing month in the window. Each spell receives one vote, including one subsequently let or withdrawn:
+\[
+M_t=\frac{1}{|\mathcal S_t|}\sum_{s\in\mathcal S_t}R^{\mathrm{ask}}_{s,u_s}.
+\]
+When the set is empty, use the most recent available reference, or the opening mean before the first observation. Record the spell count and months since the most recent actual posting.
 
 Write $\ell(x)=\log(x/(1-x))$, $a=\log 8$ and $b=(\log 21.5-\log8)/(\ell(.95)-\ell(.70))$. The quote offered throughout the month's search is
 \begin{equation}
@@ -353,7 +334,7 @@ The ratio is 5 at zero occupancy, 1 at 70\%, 0.70 at 95\% and 0.5 at full occupa
 \label{sec:household-math}
 
 \subsection{Persistent tastes and the income reference}
-Use $i$ for a household, $j$ for a candidate home, $S$ for the suburbs, $n(j)$ for its neighborhood and $t$ for a month. Let $Y_{it}$ be monthly base income after any scheduled retirement adjustment, plus all buyout installments payable that month. Write $\bar Y_0$ for mean total income among the final opening city residents. The reference is $Y^*_t=\bar Y_0(1+\pi)^{t/12}$, with annual inflation $\pi=0$ in the standard city. Put $x=Y/Y^*_t$. During opening selection the provisional reference comes from the source population and the final consistency check uses provisional resident incomes. After opening, the reference and the percentile ratios below are fixed in real terms.
+Use $i$ for a household, $j$ for a candidate home, $S$ for the suburbs, $n(j)$ for its neighborhood and $t$ for a month. Let $Y_{it}$ be monthly base income, plus all buyout installments payable that month. Write $\bar Y_0$ for mean total income among the final opening city residents. The reference is $Y^*_t=\bar Y_0(1+\pi)^{t/12}$, with annual inflation $\pi=0$ in the standard city. Put $x=Y/Y^*_t$. During opening selection the provisional reference comes from the source population and the final consistency check uses provisional resident incomes. After opening, the reference and the percentile ratios below are fixed in real terms.
 
 The input generator draws $\alpha_i^0\sim U(0.25,0.45)$ and a desirability coefficient $\theta_i^0\sim U(0.25,0.65)$. Additional applicants sample a template's base taste pair uniformly with replacement. Each identity independently draws persistent perturbations. For $\sigma=0.10$, let $L_a,L_d,L_g$ be independent with $\log L\sim N(-\sigma^2/2,\sigma^2)$, so $E[L]=1$. The coefficients actually used are
 \begin{align}
@@ -373,7 +354,7 @@ Let $R$ denote monthly rent, $Y$ the income available in the month being valued,
  +\gamma_i\bigl(2/3-|g_{in(j)}-2/3|\bigr)\nonumber\\
  &\quad +T_i(a,\ell_a,\ell_n)+\xi_i\mathbf{1}_{\{j=S\}}.\label{eq:hh-flow}
 \end{align}
-All logs are natural. $C^{u}=C$ at settlement. If $C\le0$, the option has utility $-\infty$. The monthly \$300 of nonhousing expenses applies in both locations. Travel affects utility directly, and $m_{ij}=0$ from retirement onward. $D$ is the single attribute in the standard city. The implementation sums $\theta_{ik}x[D_k]_+$ if there are multiple attributes.
+All logs are natural. $C^{u}=C$ at settlement. If $C\le0$, the option has utility $-\infty$. The monthly \$300 of nonhousing expenses applies in both locations. Travel affects utility directly throughout residence. $D$ is the single attribute in the standard city. The implementation sums $\theta_{ik}x[D_k]_+$ if there are multiple attributes.
 
 \paragraph{Quality.}
 Let $p_{95},p_{99}$ be the opening residents' 95th and 99th income percentiles divided by their mean, using linear sample quantiles. If $1<p_{95}<p_{99}$ fails, use $(2,3)$. Define $z=\log x$, $z_*=\log p_{95}$, and
@@ -396,7 +377,7 @@ Compute $g_{in}$ from the current neighborhood snapshot. If $i$ is a counted res
 A renewal preserves both clocks. A move within the incumbent neighborhood preserves the neighborhood clock only. A move to a new neighborhood or to the suburbs starts both clocks at zero. Forecasts accrue both for every future month in the chosen home, including a prospective suburban home. The realized one-month suburban outside option for welfare evaluates a newly arriving household at zero tenure.
 
 \paragraph{Moving expense in choice forecasts.}
-For a resident considering leaving their home, define $M_i=0.20 Y^{\mathrm{base}}_{it}/24$ using the decision month's base income after retirement adjustment and before buyout installments. During the first 24 forecast months for that move use $C^{u}=\max(C-M_i,10^{-9}C)$ if $C>0$. A displaced resident retains their former home as the origin for this calculation. The surcharge is zero for staying, entry, month-zero matching and months after its imputed 24-month duration. It does not enter cash settlement or the rent affordability test.
+For a resident considering leaving their home, define $M_i=0.20 Y^{\mathrm{base}}_{it}/24$ using the decision month's base income before buyout installments. During the first 24 forecast months for that move use $C^{u}=\max(C-M_i,10^{-9}C)$ if $C>0$. A displaced resident retains their former home as the origin for this calculation. The surcharge is zero for staying, entry, month-zero matching and months after its imputed 24-month duration. It does not enter cash settlement or the rent affordability test.
 
 \subsection{Discounted choices and search}
 Write $v=(1.07)^{-1/12}$ and $A_H=\sum_{k=1}^H v^k$. For a move starting in month $s$ with a proposed new buyout lump sum $P$, define
@@ -409,16 +390,16 @@ Write $v=(1.07)^{-1/12}$ and $A_H=\sum_{k=1}^H v^k$. For a move starting in mont
  &=\sum_{k=0}^{H-1}v^{k+1}u_i\bigl(j;Y^{(P)}_{i,s+k},R,
                       a_i(s+k),\ell_{a,0}+k,\ell_{n,0}+k\bigr).\label{eq:hh-value}
 \end{align}
-The sum over $b$ includes previously completed buyouts starting in $s_b$. The household holds the candidate rent, quality, neighborhood composition, desirability and suburban quote at their decision-date values. It advances age, tenure, known retirement, commute cessation, installments and the moving-expense clock. Any infeasible forecast month gives $V=-\infty$. There is no additional survival discount or truncation by the scheduled demographic exit or the simulation's last month. Ordinary choice uses $H=36$. The paid-deal comparison uses $H=240$ for all its alternatives.
+The sum over $b$ includes previously completed buyouts starting in $s_b$. The household holds the candidate rent, quality, neighborhood composition, desirability and suburban quote at their decision-date values. It advances tenure, installments and the moving-expense clock. The horizon $H=L_i$ is the term on offer: the opening draw of 1--12 months, or 12 months for a standard new lease or renewal. Ordinary, no-deal and paid-deal alternatives all use this term. If spending is nonpositive in any contractual month, the option receives $-\infty$. An installment ending after expiry cannot veto this lease. The 240-month annuity factor still determines monthly income from a lump sum.
 
 Each month draw one uniform permutation of eligible uncommitted households, including current entrants, tenants in rent distress, recipients of an offer or a next-month notice, households at expiry, and displaced households. Households already moved this month are excluded. At each turn sample uniformly without replacement from currently available, unreserved apartments. For $N$ such apartments the sample size is $\min(N,\lfloor I_iN+0.5\rfloor)$. Initial selection uses $\min(40,N)$ regardless of $I_i$. An accepted destination disappears from subsequent menus in the same queue. The staying alternative uses the offered renewal rent at notice or expiry. An entrant compares against the suburbs. A displaced household has no stay option. Decisions start this month for entrants, expiry, distress and displacement, or next month for advance notice.
 
-Rank feasible alternatives by \eqref{eq:hh-value}, breaking equal destination values by apartment identifier, placing the suburbs last. Move only for a utility gain exceeding $\epsilon=10^{-6}$ over the stay option. At month zero an applicant must strictly clear the suburban value by $\epsilon$. At expiry a tenant without a better choice renews if the offered rent passes the current monthly budget test. This final affordability check uses the current month even when the full forecast is infeasible. A resident who must leave and cannot obtain a destination uses the suburbs when its current rent is affordable, and otherwise is recorded as priced out. Unsuccessful potential entrants are recorded as rejected.
+Rank feasible alternatives by \eqref{eq:hh-value}, breaking equal destination values by apartment identifier, placing the suburbs last. Move only for a utility gain exceeding $\epsilon=10^{-6}$ over the stay option. At month zero an applicant must strictly clear the suburban value by $\epsilon$. At expiry a tenant without a better choice renews only if the contract is feasible throughout its term. A resident who must leave takes the suburbs when feasible, otherwise the exit is recorded as priced out. Potential entrants who prefer the suburbs and those financially excluded from both options are recorded separately.
 
 \paragraph{Advance notice and recall.}
 Store the identities and listing spells of the visible homes. Let $j^*$ be the best relocation (city or suburbs), $V_2$ the best other relocation, and $V_0$ the renewal value (or $-\infty$ under a renovation notice). If $j^*$ is a city home, it can be reserved at its quoted $R_{j^*}$ when
 \begin{equation}
- V_{i,36}(j^*,R_{j^*}+50,0;t+1)>\max(V_0,V_2)+\epsilon .
+ V_{i,L_i}(j^*,R_{j^*}+50,0;t+1)>\max(V_0,V_2)+\epsilon .
  \label{eq:hh-notice}
 \end{equation}
 If the city home is the only feasible choice, book at the actual rent without the \$50 stress test. A suburban favorite can wait until expiry. Otherwise wait and at expiry add the remembered homes to the fresh sample if still available from before this month and still in the same listing spell, using current asks and removing duplicates. Month-zero notice records without a spell date can also be recalled. A successful reservation is a commitment for next month, subject to the execution-time affordability and transaction checks.
@@ -431,12 +412,12 @@ Only the vacancy-reset policies with buyouts allow this negotiation, and only fo
 The \$500 is an owner turnover expense. Recheck $B\le K_{\rm cash}-500$ at the tenant's turn in the queue. All comparisons below use that turn's visible alternatives, including the suburbs, with the incumbent renewal separate.
 
 \begin{enumerate}
-\item Run the ordinary $36$-month choice at $P=0$. If the tenant would leave without compensation, execute that ordinary choice. Otherwise proceed to the paid comparison.
-\item In the $240$-month valuation let $V^0$ be the maximum of the incumbent renewal and all visible zero-payment relocations. Find $j^*=\arg\max_j V_{i,240}(j,R_j,B;t)$ among relocations. Proceed only when the best is finite and exceeds $V^0+\epsilon$.
+\item Run the ordinary lease-term choice at $P=0$. If the tenant would leave without compensation, execute that ordinary choice. Otherwise proceed to the paid comparison.
+\item In the same lease-term valuation let $V^0$ be the maximum of the incumbent renewal and all visible zero-payment relocations. Find $j^*=\arg\max_j V_{i,L_i}(j,R_j,B;t)$ among relocations. Proceed only when the best is finite and exceeds $V^0+\epsilon$.
 \item Holding this destination fixed, find the least acceptable lump sum
 \begin{equation}
- P_{\min}=\inf\{P\in[0,B]:V_{i,240}(j^*,R_{j^*},P;t)\ge V^0,\,
- V_{i,240}(j^*,R_{j^*},P;t)>-\infty\}.\label{eq:hh-ask}
+ P_{\min}=\inf\{P\in[0,B]:V_{i,L_i}(j^*,R_{j^*},P;t)\ge V^0,\,
+ V_{i,L_i}(j^*,R_{j^*},P;t)>-\infty\}.\label{eq:hh-ask}
 \end{equation}
 The solver returns zero when admissible, bisects to find the first finite-valued portion of the interval if necessary, then uses Brent's method with absolute tolerance $10^{-7}$ dollars and relative tolerance $10^{-12}$.
 \item With $B>P_{\min}$ the agreed amount is $P^*=P_{\min}+0.5(B-P_{\min})$. Execute only if it beats $V^0+\epsilon$ at that payment and the lease, funding and destination checks still pass. The owner pays $P^*+500$ immediately, and the tenant receives a modeled income stream of $P^*/A_{240}$ per month beginning in the execution month. Record the completed lump sum for transfer accounting. If bargaining fails, return to the ordinary zero-payment choice.
@@ -446,43 +427,36 @@ The solver returns zero when admissible, bisects to find the first finite-valued
 Consider owner $o$, subject unit $j$ of quality $q$, and its neighborhood $n$ at decision month $t$. The owner's persistent information score $s_o\sim U(0.25,0.75)$ uses landlord-specific settings and is drawn independently of tenant scores. Use $F(q)$ for fixed upkeep, $A$ for the current rent-based assessment, $K=F(q)+A$ for total active upkeep, and $v=(1.07)^{-1/12}$ for discounting. All prices and costs below are dollars per month unless identified as present values or project invoices. An offset of zero is the current month. A rent receipt or operating bill at offset $k$ has present-value factor $v^{k+1}$. Write $[x]_{a}^{b}=\min(b,\max(a,x))$.
 
 \subsection{Comparable observations and the opening quote}
-Each neighborhood supplies four distinct data sets. The owner draws $\lfloor s_o N+0.5\rfloor$ of the $N$ observations uniformly without replacement in each set. Draws are keyed by set, owner, neighborhood and month, and are shared across that owner's candidate prices and qualities. Exclude the subject's records \emph{after} sampling.
-\begin{enumerate}
-\item Collect each unit's latest signed contract from completed months $t-24,\ldots,t-1$. Include initial contracts, new leases and renewals, with quality recorded at signing. Flag whether the retained observation was a move-in.
-\item Take the currently available, unoccupied, unreserved rental units. A visible competing ask requires a public posting in the current or preceding month. Inventory is refreshed after moves and construction decisions. The elapsed age of a public listing is $\max(0,t-\max(1,t_{\rm start}))$.
-\item For the completed months $t-12,\ldots,t-1$, collect the lowest ask observed \emph{within that window} for each distinct advertising spell. A unit relisted in a new spell can supply another observation. Month-zero postings can enter early windows.
-\item Sample outstanding occupied contracts at the assessment snapshot with each unit's actual current quality and rent. The owner forecasts the assessment from qualifying sampled peers within one quality point. At a review it uses $0.15$ times their mean contract rent, carrying the current surcharge forward if the sample is empty. Realized assessments use the full qualifying stock.
-\end{enumerate}
-For a set $S$ of positive prices $r_i$ with quality $q_i$, let $S_q=\{i\in S:|q_i-q|\le1\}$. The comparable-price operator on nonempty $S$ is
-\begin{equation}
- B(S,q)=
- \begin{cases}
- |S_q|^{-1}\sum_{i\in S_q}r_i,& |S_q|>0,\\
- \bar r_S\max\{0,1+0.10(q-\bar q_S)\},& |S_q|=0 .
- \end{cases}
-\end{equation}
-Use signed contracts first for the general reference $B$, then posted vacancies, then the subject's stored last rent, down to zero. At creation a reserve right receives a numeric last-rent proxy from its local opening comparables, falling back to its source apartment's last rent if that neighborhood sample is empty. The successor move-in reference $M(q)$ applies the same operator to move-ins within the signed sample, with $B$ as fallback.
+At decision month $t$ gather distinct advertising spells in the neighborhood from completed months $t-12,\ldots,t-1$. The owner observes its own spells and a sample of $k=\lfloor s_o N+0.5\rfloor$ of the $N$ peer spells by reproducible random rank. Exclude the subject and compare peers with the same rent protection. Each spell supplies its lowest cap-slack asking rent in the window at its observed condition (latest occurrence in a tie), and any executed cap-slack new agreement known in the window at the agreed condition. Each resolved monthly search exposure supplies a separate success or failure to the demand estimate. Bills for a nonzero rent tax use the separate occupied-contract assessment.
 
-With historical listing evidence, let $Q(u)$ be the empirical quantile function of the sampled spell minima. In ascending order the ten equal-mass bucket means are
+Group prices by physical grade $g(q)=\min(10,\max(1,\lfloor q+0.5\rfloor))$. Independently for asking and agreed rents, take the median $m_g$ and count $n_g$ in each populated grade. Fit nondecreasing prices at the observed grades:
 \begin{equation}
- \label{eq:owner-buckets} b_k=10\int_{(k-1)/10}^{k/10}Q(u)\,du,\qquad k=1,\ldots,10 .
+ \label{eq:owner-buckets}
+ \widehat b=\arg\min_{b_g\le b_{g'}\, (g<g')}\sum_{g:n_g>0}n_g(b_g-m_g)^2 .
 \end{equation}
-This convention splits an observation across an edge, including when fewer than ten observations exist. At $q\in[1,10]$ interpolate linearly between adjacent $b_k$ (quality $k$ selects $b_k$). Denote the result by $b(q)$. Let $a$ be the mean age of visible competing public listings of all qualities. The opening target and the bounds are
-\begin{align}
- T(q)&=b(q)\bigl(1+[0.01(3-a)]_{-0.05}^{0.05}\bigr),\\
- f&=\min\{c_{\rm law},\,m K\},&
- c&=\min\{c_{\rm law},\,1.20\,b(q)\}.
-\end{align}
-Use age adjustment zero with no observed ages. Here $c_{\rm law}$ is the new-lease legal ceiling, $m=1$ on regulated units and $m=1.20$ otherwise. An infinite legal ceiling permits unrestricted resetting. When $f\le c$ the default bucket rule posts $[T(q)]_f^c$. When the bucket is missing, drop its ceiling. With positive general reference $B$, compare the distinct feasible projections of $\max(0.01,B)(0.5+i/40)$, $i=0,\ldots,40$, and choose the one with greatest 36-month expected operating profit (the lower ask wins an exact tie). With no positive reference use the floor. The one-cent lower bound protects logarithms and scaling at very small positive references. When $f>c$, withhold the quote and continue counting vacant months. Opening matching at month zero uses its fixed-upkeep quote specified separately.
+Interpolate linearly between adjacent fitted grades and extrapolate from the nearest observed grade at \$50 per condition point. Denote the resulting asking curve by $A(q)$ and the achieved curve by $D(q)$. Without a comparable agreement, anchor $D$ to the subject's own last known uncapped new agreement at its recorded condition, or the opening-stock schedule in equation~\eqref{eq:month-zero-target} before the floor. Without comparable asks use $D$ for $A$. Rent references are bounded below by zero.
+
+Let $c_{\rm law}$ be the new-lease legal ceiling and $m=1$ on regulated units and $1.20$ otherwise. The feasible floor is $f=\min(c_{\rm law},mK)$ and the upper bound is $c=\min(c_{\rm law},1.20A(q))$ with observed asking evidence, or $c=c_{\rm law}$ otherwise. If $f>c$, leave the unit unquoted and continue counting vacant months. Otherwise project the distinct targets
+\[
+ A(q),\quad 0.95D(q),\quad D(q),\quad 1.05D(q)
+\]
+onto $[f,c]$. For a renovation also include the feasible projection of the fresh as-is quote when available. If every candidate has less than one effective trial (sum of local weights below), use the projected lower of $A,D$. Otherwise maximize 36-month expected operating profit. Prefer the candidate nearest the feasible projection of $D$ in a tie, then the lower price. The standard quick-deal safeguard has weight zero.
+
+Let $r^*$ be the final feasible pricing target, using equation~\eqref{eq:month-zero-target} for the original rentals at month zero. The actual ask $r$ for each new public listing is drawn within its applicable floor $f$ and ceiling $c$.
+\begin{equation}
+ \label{eq:posted-opening-ask}
+ r\sim\mathrm{Uniform}\!\left(\max\{f,(1-s)r^*\},\,\min\{c,(1+s)r^*\}\right),
+ \qquad s=0.05 .
+\end{equation}
+Coincident endpoints give that single rent. The draw is keyed by run seed, apartment and vacancy start month. Tenants see $r$, public listing history records $r$, and scheduled cuts apply to $r$. Renewal and investment appraisals use the calculated targets for hypothetical listings. Once a unit is advertised, its vacancy forecast uses its actual ask.
 
 \subsection{Learning the probability of a match}
-The outcome being forecast is securing a tenant, either for immediate occupancy or through a binding reservation. With $N_{\rm post}$ sampled posted competitors and $S_{\rm active}$ occupied plus vacant on-market units in the neighborhood, define
-\begin{align}
- g&=\min\{1,N_{\rm post}/(s_o S_{\rm active})\}-0.10,\\
- \label{eq:owner-hazard} x(r)&=(1,-\log(\max(0.01,r)/b_*),-g)^\top, &
- h_0(r)&=(1+\exp[-x(r)^\top\theta_o])^{-1}.
-\end{align}
-Take $g=0$ if the denominator vanishes. The anchor $b_*$ is the age-adjusted bucket target when present, otherwise the quality-matched signed reference, listed reference or subject's last rent, with a numerical minimum of one cent. Initialize $\theta_o=(0,4,4)^\top$. Each month an owner monitors its own offered listings and a fresh fixed-size $s_o$ sample of other offerings in every neighborhood where it owns property or reserve rights. Features are frozen before matching. A peer observation with no observable anchor is skipped. A lease or reservation gives $y_i=1$, a still-available listing gives $y_i=0$, and a disappearance of unknown disposition is censored. For $N$ known outcomes update once, after matching,
+The outcome being forecast is securing a tenant, either for immediate occupancy or through a binding reservation. Let $S$ count other active rentals, $S_e$ the peer portion of that stock, $P_o$ the owner's advertised competitors, and $P_e$ its observed advertised peer competitors. For peer spell inclusion $\iota=k/N>0$, let $\widehat P_e=\min(S_e,P_e/\iota)$; for zero inclusion use $0.10S_e$. With $g=(P_o+\widehat P_e)/S-0.10$ (zero when $S=0$), the prior monthly hazard is
+\begin{equation}
+ \label{eq:owner-hazard} x(r)=(1,-\log(\max(0.01,r)/\max(0.01,D(q))),-g)^\top,\qquad
+ h_0(r)=(1+\exp[-x(r)^\top\theta_o])^{-1}.
+\end{equation}
+Initialize $\theta_o=(0,4,4)^\top$. Each month an owner monitors its own offered listings and the visible peer spells in its ranked sample in every neighborhood where it owns property or reserve rights. Features are frozen before matching. A peer observation with no observable anchor is skipped. A lease or reservation gives $y_i=1$, a still-available listing gives $y_i=0$, and a disappearance of unknown disposition is censored. For $N$ known outcomes update once, after matching,
 \begin{equation}
  \label{eq:owner-update} \theta_o' = \Pi\!\left(\theta_o+
  \frac{0.20}{N+10}\sum_{i=1}^{N}x_i\bigl(y_i-h_{0,i}\bigr)\right),
@@ -490,7 +464,7 @@ Take $g=0$ if the denominator vanishes. The anchor $b_*$ is the age-adjusted buc
 \end{equation}
 Carry the weights forward if no outcomes are known. The owner also learns $s_R=N_{\rm reserved}/N_{\rm matched}$ from the cumulative known matches in this run. Use zero until the first observed match.
 
-To estimate the subject's actual price-specific first-spell hazard, smooth these beliefs with completed listing rounds. Observe up to twelve completed months of other units' public rounds in the neighborhood. Include all the owner's other properties and retain a peer unit's whole spell with probability $s_o$, using one reproducible draw per owner and spell. Add up to 36 completed months of the subject's own rounds at exactly its current quality for an as-is forecast. Omit the subject's pre-project outcomes when evaluating a renovation. Month zero supplies no paid search rounds. For observed ask $r_i$, quality $q_i$, outcome $y_i$ and candidate $r$ define
+To estimate the subject's actual price-specific first-spell hazard, smooth these beliefs with completed listing rounds. Observe up to twelve completed months of other units' public rounds in the neighborhood. Include all the owner's other properties and use the same ranked sample of peer spells as for prices. Legally binding trials contribute only at or below their cap and only under like protection. Add up to 36 completed months of the subject's own rounds at exactly its current quality for an as-is forecast. Omit the subject's pre-project outcomes when evaluating a renovation. Month zero supplies no paid search rounds. For observed ask $r_i$, quality $q_i$, outcome $y_i$ and candidate $r$ define
 \begin{align}
  w_i(r,q)&=\exp\!\left[-\tfrac12\left(\tfrac{q_i-q}{1}\right)^2
                    -\tfrac12\left(\tfrac{\ell(r_i)-\ell(r)}{0.08}\right)^2\right],
@@ -500,7 +474,7 @@ To estimate the subject's actual price-specific first-spell hazard, smooth these
 \end{align}
 With observations, evaluate on knots built from the feasible opening candidate(s), the floor, the subject's current feasible ask if applicable, and observed asks strictly between floor and ceiling. Include each price multiplied by $1$, $0.90$ and $0.855$, bounded below by $f$, and deduplicate. Clip prior probabilities at these knots to $[10^{-8},1-10^{-8}]$. Fit a nonincreasing curve by weighted isotonic regression of $\widetilde h$ on log ask, with weights $8+\sum_i w_i$. Interpolate probabilities linearly in log price between knots. Beyond an end knot $r_e$, clip its probability to $[10^{-12},1-10^{-12}]$ and continue from its log odds with slope $-\theta_{o,2}$ per log dollar (the second component of $\theta_o$). With no completed rounds use $h=h_0$. Each known unsuccessful monthly exposure counts, including repeated failures at the floor.
 
-The standard rule initializes its slopes and smoothing constants at the values above. Learning uses observations generated in the city being simulated. An owner always has a numeric own-unit last-rent fallback. With no local price evidence, this still yields an own-unit hazard anchor of at least one cent. A peer's private last rent is unavailable. The program also loads archived forecast coefficients from \texttt{tenancy\_forecast.json} for historical rule selections. The active adaptive hazard, calendar cash flows and parity renewal use the equations here, including in the sparse-evidence case. They require no fitted coefficients from a previous simulation or external housing data.
+The standard rule initializes its slopes and smoothing constants at the values above. Learning uses observations generated in the city being simulated. Without local evidence the achieved curve falls back to the owner's observed prior agreement or the opening schedule. The program also loads archived forecast coefficients from \texttt{tenancy\_forecast.json} for historical rule selections. The active adaptive hazard, calendar cash flows and parity renewal use the equations here, including in the sparse-evidence case. They require no fitted coefficients from a previous simulation or external housing data.
 
 \subsection{Vacancy duration, withdrawal and first-payment timing}
 A fresh opening at $r$ keeps its ask for the first six search rounds. Ignoring future re-estimation of bounds, its ask at zero-based round $k$ is
@@ -516,7 +490,7 @@ After twelve completed vacant months, compute the expected \emph{additional} unp
 The tail contributes zero if $S_J=0$. An infeasible quote or positive surviving probability with a zero terminal hazard gives infinite wait. Withdraw when $W>6$ (equality to floating-point tolerance continues listing). This rule applies to vacant, uncommitted units under every policy. The live owner repeats the review monthly. Each withdrawal draws an integer cooldown uniformly from $6,\ldots,18$, keyed to the unit and withdrawal month. During this interval both relisting and renovation are unavailable. For an appraisal, freeze decision-date demand, the initial spell's floor and its scheduled cuts. Given the default milestones there is no further change to that spell's hazard after the twelve-month review. If the review calls for exit after $D$ projected search rounds, only mass $S_D$ withdraws and it stays withdrawn for the remaining appraisal horizon. Actual later re-entry is a new decision.
 
 \subsection{Lease calendar and discounted operating profit}
-Model one signed lease as $L=12$ months. In each neighborhood and regulation class, count the owner's own eligible completed expiries and an information-score sample of peers' expiries during the preceding 24 months (a keyed draw per unit and expiry month). Exclude announced renovation displacements and notices without a feasible renewal. Count a renewal when the same tenant remains with a later review date. For $N$ observed expiries and $K_R$ renewals, use $p=(3+K_R)/(4+N)$ at every future expiry. The starting probability $0.75$ carries the weight of four observations.
+Model one signed lease as $L=12$ months. In each neighborhood and regulation class, count the owner's own eligible completed expiries and an information-score sample of peers' expiries during the preceding 24 months (a keyed draw per unit and expiry month). Exclude announced renovation displacements and notices without a feasible renewal. For ordinary expiries count a renewal when the same tenant remains with a later review date. For completed buyouts count the observed no-payment stay decision toward voluntary retention. Exclude older paid exits whose no-payment choice is unknown. Occupancy and receipts always follow the actual outcome. For $N$ observed expiries and $K_R$ renewals, use $p=(3+K_R)/(4+N)$ at every future expiry. The starting probability $0.75$ carries the weight of four observations.
 
 The following backward recursion specifies expected rent receipts for any horizon $H$. All values at offset $u$ are discounted to the beginning of that month and vanish for $u\ge H$. Let $J_u(r,c_0)$ be gross receipts conditional on a lease beginning immediately at rent $r$ with inherited successor ceiling $c_0$. Let $V_u(c_0)$ be receipts conditional on beginning a \emph{subsequent} letting spell at that date. Use $c_0=r$ for a perpetual regulated contract and $c_0=\infty$ for a resetting or unregulated contract. Write $m_u=\min(L,H-u)$ and $A_m=\sum_{a=1}^{m}v^a$. Then
 \begin{equation}
@@ -524,32 +498,28 @@ The following backward recursion specifies expected rent receipts for any horizo
   +\mathbf{1}_{u+L<H}v^L
     \left[p J_{u+L}(r,c_0)+(1-p)v V_{u+L+1}(c_0)\right].
 \end{equation}
-A departure earns zero rent in the release month. Each successor can renew at the same nominal rent at each subsequent expiry. For a later vacancy, evaluate quality-specific $M(q_u)$, projected upkeep $K_u$, and the local quote ceiling $C_u=1.20b(q_u)$ (infinite without bucket evidence). Define
-\begin{align}
- r_u&=\min\{c_0,C_u,\max(mK_u,M(q_u))\},\\
- h_u&=\mathbf{1}_{\min(c_0,mK_u)\le C_u}\,h_u^{\rm market}(r_u).
-\end{align}
-Use $c_1=r_u$ under perpetual regulation and $c_1=\infty$ otherwise. The future vacancy recursion is
-\begin{equation}
-\begin{split}
- V_u(c_0)={}&h_u\bigl[(1-s_R)J_u(r_u,c_1)
-                   +s_RvJ_{u+1}(r_u,c_1)\bigr]\\
-             &+(1-h_u)v V_{u+1}(c_0).
-\end{split}
-\end{equation}
-The comparable rent, fixed upkeep and feasibility bounds change with scheduled wear and assessments using only decision-date market evidence. At the initial forecast quality use the subject's estimated hazard. For a different future quality use the owner's adaptive logistic belief at that quality's anchor. The continuation after a signature assumes rental use and feasibility-tested reference quotes. It assigns no new renovation, withdrawal or sequence of markdowns inside each hypothetical later vacancy. Those options are available again when real time advances.
+A departure earns zero rent in the release month, followed by a new vacancy spell. Write $V_u(c_0,a;b)$ for gross receipts at date $u$ before search, where $a$ is elapsed vacancy age, $b$ identifies the condition and opening reference when this spell began, and $V_u(c_0)$ above starts at $a=0$. Let $r_b$ be the successor rent reference at the opening condition, bounded for its projected upkeep and asking ceiling. Compute its scheduled ask with $d_a=0.90^{\mathbf1_{a\ge6}}0.95^{\mathbf1_{a\ge12}}$:
+\[
+ r_{u,a}=\min\{C_u,\max(\min(f_u,c_0),d_a\min(r_b,c_0))\}.
+\]
+Here $C_u$ is the projected local asking ceiling at the current condition, $f_u$ its ordinary upkeep floor, and $c_0$ is the inherited perpetual rent cap or infinity. Take hazard $h=0$ if the floor after the inherited cap exceeds $C_u$. At age 12 and later, evaluate the expected additional unpaid wait from scheduled prices at current projected conditions using equation~\eqref{eq:owner-wait}. When it exceeds six months, $V_u=0$ and withdrawn expenses start immediately. Otherwise for $c_1=r_{u,a}$ under perpetual regulation and infinity otherwise,
+\[
+ V_u(c_0,a;b)=h\big[(1-s_R)J_u(r_{u,a},c_1)+s_R vJ_{u+1}(r_{u,a},c_1)\big]
+               +(1-h)vV_{u+1}(c_0,a+1;b).
+\]
+Scheduled wear changes the projected rent references, upkeep, constraints and hazard using decision-date market evidence. Each successor departure starts another such spell. A forecast withdrawal persists through the remaining appraisal; an actual withdrawn unit can re-enter following cooldown and a fresh investment decision.
 
 For a first listing after $d$ months of release or construction delay, sum only rounds with $d+k<H$ and before the first-spell withdrawal. Initial expected rent receipts are
 \begin{equation}
  G_H=\sum_k p_k v^{d+k}
  \bigl[(1-s_R)J_{d+k}(a_k,c_k)+s_R v J_{d+k+1}(a_k,c_k)\bigr],
 \end{equation}
-where $c_k=a_k$ under perpetual regulation and infinity otherwise. For an accepted current renewal use $G_H=J_0(r,c_0)$. Let $P_u^w$ be the probability already withdrawn at offset $u$, zero before the first-spell exit and $S_D$ from $u=d+D$ onward when exit is forecast. Discounted rental operating profit over the appraisal is
+where $c_k=a_k$ under perpetual regulation and infinity otherwise. For an accepted current renewal use $G_H=J_0(r,c_0)$. Let $P_u^w$ be the probability already withdrawn at offset $u$, including withdrawal paths from the opening vacancy and all subsequent turnover spells. Discounted rental operating profit over the appraisal is
 \begin{equation}
  \label{eq:owner-profit} \Pi_H=G_H-\sum_{u=0}^{H-1}v^{u+1}
  \left[(1-P_u^w)K_u+100P_u^w\right].
 \end{equation}
-Here $K_u=F(q_u)+A_u$ is the applicable active bill, including during an unpaid release month. Ordinary lease signing, renewal and reservation carry no cash fee. The buyout turnover fee and project invoices enter their respective decisions separately below. On a construction path the pre-handover bill follows the old structure, and after handover the bill uses its completed condition. For an occupied project comparison, start the operating comparison at offset $b$ as defined below, omitting the identical notice-month flows. A forecast withdrawal pays the carrying charge every subsequent month. Actual charges cease when the unit leaves the withdrawn state.
+Here $K_u=F(q_u)+A_u$ is the applicable active bill, including during an unpaid release month. Ordinary lease signing, renewal and reservation carry no cash fee. The buyout turnover fee and project invoices enter their respective decisions separately below. For construction months substitute $K_u=\tau R_j^{\rm paid}$ in equation~\eqref{eq:owner-profit}. From handover onward the bill again uses the completed condition and the applicable active assessment. For an occupied project comparison, start the operating comparison at offset $b$ as defined below, omitting the identical notice-month flows. A forecast withdrawal pays the carrying charge every subsequent month. Actual charges cease when the unit leaves the withdrawn state.
 
 \subsection{Renewal parity and the buyout ceiling}
 At notice, forecast the two alternatives from the renewal effective date. Let $r^*$ be the replacement opening price selected by the feasible quote rule. Its 36-month operating value $\Pi^*_{36}$ includes one known unpaid release month. Let $U(r)$ here denote the 36-month \emph{owner} operating PV conditional on incumbent acceptance. Define $r_e=0$ if $U(0)\ge\Pi^*_{36}$, and otherwise solve $U(r_e)=\Pi^*_{36}$. For unrestricted or vacancy-reset successor rents,
@@ -572,34 +542,40 @@ When buyouts are permitted, at an eligible expiry compute both release and incum
 The \$500 turnover charge and the lump sum both require funding. An ordinary voluntary departure proceeds without a buyout. Tenant search and bargaining determine whether a positive bid produces payment.
 
 \subsection{Entry, re-entry and project choice}
-Let $\rho_j$ be the unit's fixed reservation-profit share. Its gross monthly outside-use value is $O_u=\rho_jF(q_u)$ at projected condition. This is an opportunity value. Rental cash accounts record the cash carrying charge separately. The horizon value of staying in alternative use is
+Let $\rho_j$ be the fixed share for original stock and zero for every standard reserve, including converted reserves. Its gross monthly outside-use value is $O_u=\rho_jF(q_u)$ at projected condition. This is an opportunity value. Rental cash accounts record the cash carrying charge separately. The horizon value of staying in alternative use is
 \begin{equation}
  I_H=\sum_{u=0}^{H-1}v^{u+1}\bigl(O_u-100\,
        \mathbf{1}_{\text{withdrawn admitted unit}}\bigr).
 \end{equation}
-A never-admitted right incurs zero cash expense while dormant. A feasible rental path has economic value $E_H=\Pi_H+\sum_u v^{u+1}P_u^w O_u$. Direct admission or re-entry requires visible local evidence (a signed observation, a positive posted comparable, or a listing reference), a feasible opening price, expiry of any cooldown, and $E_{36}\ge I_{36}$. There is no reservation-profit surcharge on the asking rent.
+A never-admitted standard reserve has $I_H=0$ for every horizon. A feasible rental path has economic value $E_H=\Pi_H+\sum_u v^{u+1}P_u^w O_u$. Direct admission or re-entry requires $q\ge1$, visible local evidence (a signed observation, a positive posted comparable, or a listing reference), a feasible opening price, expiry of any cooldown, and $E_{36}\ge I_{36}$. There is no reservation-profit surcharge on the asking rent.
 
 For project $k$ let $H_k$ be 120 months for an ordinary upgrade or 240 for a full renovation, $C_k$ its invoice, $d_k$ its construction time, and $b$ zero for an immediate start or one for advance notice to an incumbent. From today's decision date value the improved rental at its handover quality after $b+d_k$ months, using the 36-month pricing rule for its opening ask. The economic value is
 \begin{equation}
  E_{H_k}^{k}=\Pi_{H_k}^{k}+\sum_{u=0}^{H_k-1}v^{u+1}P_{u,k}^w O_{u,k}-v^b C_k .
 \end{equation}
-The project pays construction upkeep and earns zero rent during the works. From both sides of an occupied renovation comparison omit the identical notice period's rental cash. The model reserves the project funds at notice and dates the invoice PV to construction start.
+Let $r_0$ denote the feasible fresh opening ask at current quality, $G_k$ the ordinary menu at target quality, and $[L_k,U_k]$ the target's feasible range. For a feasible project the standard menu is $G_k\cup\{\min(U_k,\max(L_k,r_0))\}$ when $r_0$ exists, and $G_k$ otherwise. Each candidate faces target-quality demand. Choose the highest 36-month operating PV from handover, then use its ask in $E_{H_k}^{k}$. At the first feasible listing after construction, re-evaluate the menu with the saved $r_0$ and current evidence and bounds.
 
-Compare this value with the best feasible alternative over the \emph{same} $H_k$. For an occupant use the offered renewal conditional on acceptance. For an active vacancy continue its actual quote, age and markdown schedule, respecting any release delay. Immediate withdrawal can enter the comparison only when legally available under the vacancy-wait rule. For a dormant unit compare continued outside use and listing as-is, with the latter admitted to the choice set only if it passes direct entry at 36 months. A dormant improvement requires observed market evidence. Demand at its upgraded quality excludes the subject's own pre-upgrade failures. An infeasible target quote disqualifies the project.
+During the works rental receipts and fixed upkeep are both zero. With a construction start $b$ months from today and duration $d_k$, the present value of the construction tax in $\Pi_{H_k}^k$ is
+\begin{equation}
+ T_k^{\rm work}=v^b A_{d_k}\,\tau\, \widehat R_j^{\rm paid}.
+\end{equation}
+For an immediate start, $\widehat R_j^{\rm paid}$ is the last actual charge, or zero for a never-let unit. For an incumbent with a paid notice month ahead of construction, the owner forecasts that month's existing contract rent. Settlement always uses the actual charge. The standard tax rate is zero. From both sides of an occupied renovation comparison omit the identical notice period's rental cash. The model reserves the project funds at notice and dates the invoice PV to construction start.
+
+Compare this value with the best feasible alternative over the \emph{same} $H_k$. For an occupant use the offered renewal conditional on acceptance. For an active vacancy continue its actual quote, age and markdown schedule, respecting any release delay. Immediate withdrawal can enter the comparison only when legally available under the vacancy-wait rule. For a never-admitted standard reserve the feasible alternatives are continued dormancy at zero and full renovation targets $4,\ldots,10$. An already-admitted habitable unit can also re-enter as-is after its cooldown if the 36-month comparison passes. A dormant improvement requires observed market evidence. Demand at its upgraded quality excludes the subject's own pre-upgrade failures. An infeasible target quote disqualifies the project.
 \begin{equation}
  \label{eq:owner-project} \Delta_k=E^k_{H_k}-\max_{a\in\mathcal A_j}E^a_{H_k},
  \qquad z_k=\Delta_k/A_{H_k}.
 \end{equation}
-Retain only eligible, affordable projects with $\Delta_k>0$. Across units process candidates by descending equivalent monthly gain $z_k$. Ties go first to the greater pre-invoice monthly gain $(\Delta_k+v^b C_k)/A_{H_k}$, then to unit identifier and lower invoice. Commit at most one project per unit, rechecking owner cash before each commitment. Construction and units at either end of a signed future move are ineligible for another project. An occupied project must be announced instead of renewal one month before expiry. The alternative permits ordinary rental income throughout months that construction would displace. This supplies the lost-rent cost once in the cash-flow difference.
+With interval $D=12$, the most recent reserve valuation month in decision month $t\ge1$ is $s(t)=1+D\lfloor(t-1)/D\rfloor$. At $s=1,13,25,\ldots$ compute all dormant-unit target NPVs $\Delta_{o,j,q}(s)$ using the unit owner's information $\mathcal I_{o,s}$, even for targets the owner cannot yet fund. Retain the schedule through the year, including unprofitable targets and reasons for infeasibility. For a monthly capital decision use $\Delta_{o,j,q}(s(t))$ for a dormant reserve and the current $\Delta_k(t)$ for an eligible project on admitted stock. Among positive-NPV projects within the owner's remaining cash, choose the largest incremental dollar NPV, breaking ties by lower invoice, unit identifier and physical gain. Debit the invoice (or put it in escrow at notice), remove that unit's other options, and repeat. A cheaper target for any still-uncommitted unit can qualify after a more expensive proposal is passed over. $z_k$ is a reported annuity equivalent. Construction and units at either end of a signed future move are ineligible for another project. An occupied project must be announced instead of renewal one month before expiry. The alternative permits ordinary rental income throughout months that construction would displace. This supplies the lost-rent cost once in the cash-flow difference.
 
 \section{Order of events within a month}\label{sec:order}
 Month zero sets the allocation. Before the first paid month the model issues advance renewal or funded renovation notices for immediately upcoming expiries and allows the corresponding advance searches. In each paid month the following sequence determines what an agent can observe and when a unit can earn rent.
 \begin{enumerate}
-\item Advance the clock. Record the opening leases and eligible expiries for eventual retention outcomes. Initialize the month's owner appraisal. Update buyout installment expirations and demographic exits. Apply scheduled wear, complete due construction, and reassess rent-based management costs if due.
+\item Advance the clock. Record the opening leases and eligible expiries for eventual retention outcomes. Initialize the month's owner appraisal. Update buyout installment expirations. The optional historical lifecycle can also release households. Apply scheduled wear, complete due construction, and reassess the rent-based tax if due.
 \item Generate potential arrivals. Execute previously signed reservations or bargains whose move date has arrived, checking eligibility, affordability and availability. Update neighborhood composition and the owner appraisal's occupied-unit data.
-\item Review long vacancies for withdrawal. Honor funded construction notices and evaluate new projects against available owner cash. Refresh occupied comparables after construction decisions. Using the market snapshot, consider re-entry of previously withdrawn units, direct admission of remaining reserve units, and the pricing of vacancies.
+\item Review long vacancies for withdrawal. Honor funded construction notices and evaluate new projects against available owner cash. Refresh occupied comparables after construction decisions. Using the market snapshot, consider re-entry of previously withdrawn units, direct admission of any physically eligible reserve units, and the pricing of vacancies. In the standard city all new reserve admissions occur through funded full renovations.
 \item Assemble expiry offers and one-month-ahead notices. Update the suburban price and identify funded buyout offers. Record owners' pre-search observations. Process eligible households in one random order with binding destination reservations and immediate updates of remaining availability.
-\item Record realized retention, close listing rounds, and update each owner's beliefs using observable outcomes. Review newly released units, archive departures, then update neighborhood composition from the final leases. Collect the month's rents and pay operating expenses, compute realized household utility, and record unit, household and landlord histories. Ordinary departures during the search queue generally release the former dwelling for the next month. A demographic exit releases its dwelling immediately. Execution of an ordinary move booked in advance schedules the former home for the following month.
+\item Record realized retention, close listing rounds, and update each owner's beliefs using observable outcomes. Review newly released units, archive departures, then update neighborhood composition from the final leases. Collect the month's rents and pay operating expenses, compute realized household utility, and record unit, household and landlord histories. Ordinary departures during the search queue generally release the former dwelling for the next month. Execution of an ordinary move booked in advance schedules the former home for the following month.
 \end{enumerate}
 There is one household per occupied unit and at most one binding claim on any vacant destination. A reservation can remove a unit from search while it is still vacant for rent collection. This difference also enters the owner's expected timing of cash receipts.
 
@@ -620,7 +596,7 @@ For a settled resident let $u^A_{it}$ be realized one-month utility in the city,
  R^*_{it}&=R_{jt}+C\left[1-\exp\!\left(\frac{u^S_{it}-u^A_{it}}{b_i}\right)\right],&
  h_{it}&=R^*_{it}-R_{jt}.\label{eq:wtp}
 \end{align}
-When the suburbs are unaffordable, take $u^S=-\infty$. The limiting willingness to pay is then $Y_{it}-300$, and this household-month is flagged. A resident who values the suburbs more can have negative housing surplus. Only city resident-months contribute $h_{it}$.
+When the suburbs are unaffordable, take $u^S=-\infty$. The limiting willingness to pay is then $Y_{it}-300$, and this household-month is flagged. Report its housing-surplus contribution separately from the subtotal with an affordable suburban alternative and the transfers at completion. A resident who values the suburbs more can have negative housing surplus. Only city resident-months contribute $h_{it}$.
 
 Let $X_t$ be the sum of lump-sum buyouts completed in month $t$, $I_t$ the sum of renovation invoices for starts, $D_t^{\$}$ total operating bills (including assessments and withdrawn-unit carrying charges), $B_t$ the number of completed buyouts and $R_t^{\Sigma}$ total contract rent collected. The standard combined-run welfare accounts are
 \begin{align}
@@ -638,7 +614,7 @@ Transfers enter at completion, including amounts paid to a household leaving the
 With a project announced in advance, spendable cash falls when escrow is funded. The income statement recognizes the project's expense at its start. The imputed outside-use value never enters the cash ledger. Period welfare totals are undiscounted sums from $t=121$ through $360$ for the default report. All raw paid-month histories and the separate opening allocation remain available.
 
 \subsection{Common-price and fixed-cohort checks}
-The comparison also uses the free-market arm as a reference. One account recomputes each arm's monthly resident housing surplus in~\eqref{eq:wtp} with the free-market suburban rent for that same month, retaining the household's own tastes, income and city allocation, and then adds the completed transfers. A second follows the identical opening households through demographic survival. In each arm it values their realized city bundle if resident and otherwise the suburban bundle from that arm. For a household with feasible outcomes in both policies, let $u_{it}^{\rm ref}$ be the reference utility and solve
+The comparison also uses the free-market arm as a reference. One account recomputes each arm's monthly resident housing surplus in~\eqref{eq:wtp} with the free-market suburban rent for that same month, retaining the household's own tastes, income and city allocation, and then adds the completed transfers. A second follows the identical opening households over the entire reporting period (conditional on survival for historical lifecycle runs). In each arm it values their realized city bundle if resident and otherwise the suburban bundle from that arm. For a household with feasible outcomes in both policies, let $u_{it}^{\rm ref}$ be the reference utility and solve
 \begin{equation}
  u_{it}^{p}(\widehat Y_{it};\text{policy bundle and rent})=u_{it}^{\rm ref},
  \qquad \Delta_{it}^{p}=Y_{it}^p-\widehat Y_{it}.
@@ -658,7 +634,7 @@ The standard simulation does not fit its behavioral parameters to these targets 
 \section{Reproduction and implementation index}\label{sec:implementation}
 Equations~\eqref{eq:hh-flow} and~\eqref{eq:hh-value} give household payoffs and decisions. For owners, equations~\eqref{eq:owner-buckets}, \eqref{eq:owner-hazard}, and~\eqref{eq:owner-update} construct the price reference and the probability of a match. Equations~\eqref{eq:owner-wait}, \eqref{eq:owner-profit}, \eqref{eq:owner-renewal}, and~\eqref{eq:owner-project} translate that evidence into withdrawal, appraisal, renewal and investment decisions. Equations~\eqref{eq:wtp} and~\eqref{eq:welfare} define the reported dollar outcomes.
 
-The standard experiment is invoked from the project root with \texttt{python scripts/run\_experiments.py}. Its default TOML is \path{configs/city_900_units_720_households_360_months.toml}. For an archived realization the per-policy \path{config_resolved.json} records the effective numeric settings, \path{initial_state.json} preserves the shared starting draw and policy assignment, and the \path{source_code/} directory and its SHA-256 manifest identify the implementation. Agent microdata, monthly ledgers and events preserve decisions and realized outcomes separately from forecasts.
+The standard experiment is invoked from the project root with \texttt{python scripts/run\_experiments.py}. Its default TOML is \path{configs/city_900_units_630_households_360_months.toml}. For an archived realization the per-policy \path{config_resolved.json} records the effective numeric settings, \path{initial_state.json} preserves the shared starting draw and policy assignment, and the \path{source_code/} directory and its SHA-256 manifest identify the implementation. Agent microdata, monthly ledgers and events preserve decisions and realized outcomes separately from forecasts.
 
 \begin{center}
 \begin{tabularx}{\linewidth}{@{}p{.24\linewidth}X@{}}

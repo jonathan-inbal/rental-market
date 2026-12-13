@@ -29,23 +29,37 @@ class QualityTests(unittest.TestCase):
         self.tenant = Tenant("T", 6000., .35, {})
 
     def test_fixed_cost_bands_actual_and_forecast(self):
-        q = [1., 2., 3., 3.0001, 5., 7., 8., 10.]
-        expected = [1000., 621.25, 495., 450., 450., 450., 450.+250/9, 700.]
+        q = [1., 2., 3., 3.0001, 4., 5.5, 7., 8.5, 10.]
+        expected = [1000., 621.25, 495., 450., 450., 437.50, 425., 412.50, 400.]
         np.testing.assert_allclose([200.*quality_factor(x, self.e) for x in q], expected)
         unit = SimpleNamespace(quality=2., operating_cost=621.25+300., maintenance_rent_surcharge=300.)
         self.assertAlmostEqual(cost_at_quality(unit, 4., self.e), 750.)
         unit.quality, unit.operating_cost = 4., 750.
         self.assertAlmostEqual(cost_at_quality(unit, 2., self.e), 921.25)
+        self.assertAlmostEqual(cost_at_quality(unit, 10., self.e), 700.)  # $400 fixed + $300 assessed.
+
+    def test_condition_discount_is_configurable_and_archived_banded_curve_replays(self):
+        changed = replace(self.e, maintenance_discount_start_quality=6., maintenance_discount_at_ten=.2)
+        self.assertAlmostEqual(200.*quality_factor(5., changed), 450.)
+        self.assertAlmostEqual(200.*quality_factor(8., changed), 405.)
+        legacy = load_config(DEFAULT_CONFIG_PATH.with_name("city_900_units_720_households_360_months.toml")).economy
+        self.assertAlmostEqual(200.*quality_factor(7., legacy), 450.)
+        self.assertAlmostEqual(200.*quality_factor(10., legacy), 700.)
+        for invalid in (dict(maintenance_discount_start_quality=10.), dict(maintenance_discount_at_ten=-.1),
+                        dict(maintenance_discount_at_ten=.5, maintenance_quality_sensitivity=2.)):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                replace(self.cfg, economy=replace(self.e, **invalid)).validate()
 
     def test_owner_appraisal_prices_cost_savings_for_repairs(self):
-        cfg = config("free_market", maintenance_cost_model="banded")
+        cfg = config("free_market", maintenance_cost_model=self.e.maintenance_cost_model)
         sim = Simulation(cfg)
         unit = sim.city.apartments["A1"]
         unit.quality, unit.operating_cost, unit.maintenance_rent_surcharge = 1., 1100., 100.
         owner = LandlordAppraisal(cfg, sim.city, sim.policy)
         self.assertAlmostEqual(owner.forecast(unit).costs.fixed, 1000.)
         self.assertAlmostEqual(owner.forecast(unit, quality=4., delay=2).costs.fixed, 450.)
-        self.assertAlmostEqual(owner.forecast(unit, quality=10., delay=6).costs.fixed, 700.)
+        self.assertAlmostEqual(owner.forecast(unit, quality=7., delay=8).costs.fixed, 425.)
+        self.assertAlmostEqual(owner.forecast(unit, quality=10., delay=8).costs.fixed, 400.)
 
     def test_quality_is_concave_and_higher_center_changes_real_choices(self):
         q = np.arange(1., 11.)

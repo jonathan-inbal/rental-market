@@ -4,6 +4,7 @@ import io
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from statistics import fmean
 from dataclasses import replace
 from common import config, Simulation, ROOT
 from scripts.generate_data import make_parser, generate
@@ -46,9 +47,13 @@ class QualityScaleTests(unittest.TestCase):
             self.assertLess(min(qualities), 3.05)
             self.assertGreater(max(qualities), 6.95)
             self.assertAlmostEqual(sum(qualities)/len(qualities), 5, delta=.15)
+            self.assertEqual(args.initial_rent_mode, "condition_premium")
+            mean_upkeep = fmean(float(unit["operating_cost"]) for unit in units)
+            mean_condition = fmean(qualities)
             for unit, quality in zip(units, qualities):
-                self.assertAlmostEqual(float(unit["operating_cost"]), 495. if quality == 3. else 450.)
-                self.assertAlmostEqual(float(unit["last_rent"]), 2*float(unit["operating_cost"]))
+                expected = 495. if quality == 3. else 450. - max(0., quality-4.) * 50./6.
+                self.assertAlmostEqual(float(unit["operating_cost"]), expected)
+                self.assertAlmostEqual(float(unit["last_rent"]), 2 * mean_upkeep + 50 * (quality - mean_condition))
 
     def test_only_full_upgrades_that_fit_ten_point_limit_are_offered(self):
         cfg=config('free_market',renovation_enabled=True,minimum_quality=1,maximum_quality=10)

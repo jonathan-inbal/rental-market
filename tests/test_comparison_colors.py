@@ -5,10 +5,26 @@ import unittest
 import json
 import matplotlib.pyplot as plt
 import pandas as pd
-from rental_abm.plotting import plot_comparison, plot_quality_comparison, plot_surplus_comparison, quality_history
+from rental_abm.plotting import plot_comparison, plot_quality_comparison, plot_surplus_comparison, quality_history, vacancy_history, plot_unit_comparison
 
 
 class ComparisonColorTests(unittest.TestCase):
+    def test_vacancy_rates_use_active_stock_within_type_and_omit_absent_types(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            pd.DataFrame(dict(month=[121]*6 + [122], state=["on_market"]*3 + ["withdrawn", "renovating", "reserve", "on_market"],
+                              occupied=[True, False, False, False, False, False, False],
+                              regulated=[True, True, False, True, False, False, False])).to_csv(root/"apartments.csv", index=False)
+            frame = pd.DataFrame(dict(month=[121,122],scenario=["stabilized"]*2))
+            series = vacancy_history(frame, root)
+            self.assertAlmostEqual(series.market_vacancy_rate.iat[0], 2/3)
+            self.assertEqual(series.market_vacancy_rate_stabilized.iat[0], .5)
+            self.assertTrue(pd.isna(series.market_vacancy_rate_stabilized.iat[1]))
+            self.assertEqual(series.market_vacancy_rate_unregulated.tolist(), [1., 1.])
+            plot_unit_comparison([series], root, vacancy=True)
+            for suffix in ("csv", "png", "pdf"):
+                self.assertTrue((root / f"vacancy_comparison.{suffix}").is_file())
+
     def test_surplus_stacks_use_common_months_and_equal_weight_per_run(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

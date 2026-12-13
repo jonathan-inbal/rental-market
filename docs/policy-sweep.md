@@ -1,16 +1,31 @@
 # Immigration and information policy sweep
 
+## Three-policy welfare response surface
+
+`scripts/run_parametric_study.py` uses the standard sweep engine to compare the free market, 50% perpetual stabilization without buyouts, and 100% stabilization with buyouts and vacancy resets. Its defaults are 5%, 6%, 7%, 8% and 9% annual potential immigration crossed with 25%, 50%, 75% and 100% information. Every tenant and landlord receives the specified score in that cell. The 60 runs use seed 73129, 900 opening rentals, 900 reserve units and 360 months. Policies and immigration rates share one opening city at each information score.
+
+```bash
+.venv/bin/python scripts/run_parametric_study.py --dry-run
+.venv/bin/python scripts/run_parametric_study.py --workers 10
+```
+
+The defaults use up to ten available CPU cores. Override the axes with `--immigration-rates` and `--information-scores` using fractions. The script also accepts the sweep's policy, seed, city size, reporting window and worker options.
+
+Each timestamped `save/parametric_study_…/` contains the individual policy runs and the usual comparison reports. Its `welfare_surface.png` and `welfare_surface.pdf` show one 3D panel per policy, with shared information on x, annual immigration on y, and cumulative consumer plus producer surplus in millions of dollars on z. All panels use the same vertical and color scales. The default window is months 121–360. The adjacent `welfare_surface.csv` gives the components and total in dollars at every point. The plotter checks that each policy has exactly one run at every coordinate. Use `--report-only FOLDER` to rebuild the reports from completed histories. [Study script](../scripts/run_parametric_study.py)
+
+## Standard five-policy sweep
+
 ```bash
 .venv/bin/python scripts/run_policy_sweep.py --dry-run
 .venv/bin/python scripts/run_policy_sweep.py
 ```
 
 The standard sweep uses the comparison launcher's baseline, including seed 73129, adaptive landlord vacancy beliefs and the 120-month reporting burn-in. It runs 360 months per condition with ten randomly assigned
-opening rentals per landlord. The default city has 720 opening households, 100
+opening rentals per landlord. The default city has 630 opening households, 100
 rentals and 100 reserve units per neighborhood in nine neighborhoods, and
 90 landlords. Each landlord receives ten reserve rights. `--units` controls
 the opening rental count. The reserve scales with that count.
-Other sizes generate a new stock with the selected city’s opening household-to-rental ratio (80% for the standard preset), rounded to the nearest household. Resizing uses the opening city's saved generation parameters when available, including its stock seed, starting qualities and base maintenance. The TOML supplies the model's maintenance and demographic settings. The simulation seed controls ownership and other assignments. A remainder produces one smaller portfolio.
+Other sizes generate a new stock with the selected city’s opening household-to-rental ratio (70% for the standard preset), rounded to the nearest household. Resizing uses the opening city's saved generation parameters when available, including its stock seed, starting qualities and base maintenance. The TOML supplies the opening rent rule, condition premium, maintenance schedule and demographic settings. The simulation seed controls ownership and other assignments. A remainder produces one smaller portfolio.
 
 There are 16 five-policy batches and 80 policy runs at the default settings. Each batch fixes the
 annual potential immigration rate at one of 1%, 3%, 5%, or 7% and gives all
@@ -22,10 +37,11 @@ regulated from month zero onward. The policies are free market, perpetual stabil
 rentals and reserves. Thus comparisons capture differences in coverage and in
 the rules for stabilized tenancies.
 
+Each run saves monthly vacancy rates for all active rentals and separately for stabilized and unregulated rentals. The denominator is the active stock of the corresponding type. Withdrawn, renovating and never-admitted reserve units are excluded. A reserved but still unoccupied active unit counts as vacant. A type with no active units has a missing rate. Each batch writes a five-policy plot and its data under `plots/vacancy_comparison`. The sweep-level plots show the mean of monthly rates after burn-in against immigration, with a panel for each information score.
+
 The suburbs-to-city rent ratio is set directly from the occupied share of the
 original rental stock plus every reserve unit ever admitted, with equal rents
-at 70% occupancy. The 100%-stabilized
-scenario incorporates freely priced vacancy-reset contracts in the median of currently occupied market-priced leases. A capped renewal ends a lease’s eligibility for the index. Each batch writes matched monthly welfare accounts at common suburban prices and for the shared opening households. The matched-buyout experiment adds a control with the same coverage and vacancy rules. [Economic implementation report](economic-review-implementation.md)
+at 70% occupancy. Every arm uses the mean latest advertised rent per distinct vacancy spell across all unit types during the trailing year. Each batch writes matched monthly welfare accounts at common suburban prices and for the shared opening households. The matched-buyout experiment adds a control with the same coverage and vacancy rules. [Economic implementation report](economic-review-implementation.md)
 
 Use `--dry-run` to see the policies, coverages, seed, city size, dimensions and actual worker count before starting. The sweep uses one pool across all policy, immigration and information combinations. It defaults to the smaller of the available CPU count and the number of runs. An explicit `--workers N` can request more processes than cores, up to the number of jobs and the operating system's process-pool limit. Those processes share CPU time. One rate and one score have five independent jobs. With more cells the pool can run jobs from different cells together. Each worker loads a private copy of the opening city for its score. The parent records completed runs in a fixed order and submits each completed cell's matched accounts and comparison plots to the same pool.
 
@@ -74,7 +90,7 @@ comparison starting with zero suburban tenure.
 The separate moving expense applies in choice forecasts. If suburban spending
 is nonpositive, the maximum feasible city rent is the upper bound for willingness
 to pay. Reports count those household-months and provide the tenant surplus
-subtotal for months with affordable suburbs. Month zero has no rent settlement.
+subtotals for months with affordable suburbs and for the housing surplus valued at the affordability ceiling. Month zero has no rent settlement.
 The consumer surplus matrices in `surplus/` have immigration rates as rows and
 common information scores as columns. From version 0.46 the reported consumer
 surplus also includes the full negotiated buyout paid to each household in the
@@ -87,7 +103,7 @@ Producer surplus equals gross rents minus renovation spending and completed
 buyout payments. Social surplus adds consumer and producer surplus over the reporting window,
 using undiscounted housing flows and completed transfers. The tenant credit
 and owner debit cancel in that month's total. Operating
-costs, including the 15% rent-based charge, and the $500 buyout turnover fee enter
+costs, including any rent-based tax (default 0%), and the $500 buyout turnover fee enter
 landlord cash profit. Active buyout annuities enter resident budgets during the
 run and can affect willingness to pay. Their sum is a diagnostic column.
 The unit’s reservation profit enters the rental participation decision. It creates no cash payment and contributes no imputed value to the reported welfare accounts.

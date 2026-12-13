@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"src"))
 import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
-from generate_data import apply_maintenance_settings, generate, make_parser
+from generate_data import apply_stock_settings, generate, make_parser
 from rental_abm.calibration import NYCHVS
 from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
 from rental_abm.forecast_diagnostics import forecast_diagnostics
@@ -36,9 +36,7 @@ def city_input(cfg, root, stock_seed):
         if field in recipe and field not in ("output_dir", "seed", "months"):
             setattr(args, field, recipe[field])
     args.seed, args.months = stock_seed, cfg.run.months
-    if cfg.run.initial_rent_maintenance_multiplier is not None:
-        args.initial_rent_maintenance_multiplier = cfg.run.initial_rent_maintenance_multiplier
-    apply_maintenance_settings(args, cfg.economy)
+    apply_stock_settings(args, cfg)
     return str(generate(args))
 
 
@@ -84,7 +82,8 @@ def main():
     parser.add_argument("--months", type=int, default=None)
     parser.add_argument("--window", type=int, nargs=2, metavar=("FIRST","LAST"))
     parser.add_argument("--spending", type=float, nargs="+", default=[1.5, 2.])
-    parser.add_argument("--vacancy-markdown", type=float, nargs="+", default=[.02,.04])
+    parser.add_argument("--vacancy-markdown", type=float, nargs="+", help="Grid of first price cuts; defaults to the city preset")
+    parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--immigration-rate", type=float, default=.07)
     parser.add_argument("--information", type=float, default=.5)
     parser.add_argument("--training-seeds", type=int, nargs="+", default=[123,124])
@@ -97,8 +96,10 @@ def main():
     parser.add_argument("--evidence-sweep", type=Path, help="Also audit comparable counts and predictions in this archived sweep")
     args = parser.parse_args()
     cfg = load_config(args.config)
+    if args.vacancy_markdown is None:
+        args.vacancy_markdown = [cfg.pricing.vacancy_discount_rate]
     months = cfg.run.months if args.months is None else args.months
-    first, last = args.window or (max(12, months-120), months)
+    first, last = args.window or (max(12, cfg.run.report_burn_in_months+1, months-119), months)
     first = max(first, cfg.run.report_burn_in_months + 1)
     seeds = args.training_seeds + args.validation_seeds
     if not (12 <= first <= last <= months and args.workers >= 1 and args.first_stock_seed >= 0
@@ -127,11 +128,15 @@ def main():
                   landlord_information_rule="uniform", landlord_information_min=args.information, landlord_information_max=args.information))
     for spending, markdown in product(args.spending, args.vacancy_markdown):
         settings(cfg, cfg.run.data_dir, seeds[0], spending, markdown).validate()
-    root = (args.save_dir or Path(cfg.run.save_dir)).resolve()/("joint_calibration_"+datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ"))
+    print(f"Calibration policies: {', '.join(COVERAGE)} | months {first}–{last} | first markdown grid {args.vacancy_markdown} | pricing: {cfg.pricing.quote_reference_rule} / {cfg.pricing.opening_decision_rule}")
+    if args.dry_run:
+        return
+    root = (args.save_dir or Path(cfg.run.save_dir)).resolve()/("joint_calibration_4policies_"+datetime.now().strftime("%Y-%m-%d--%H-%M-%S-%f"))
     root.mkdir(parents=True)
     scales = dict(zip(TARGETS,args.loss_scales))
     stock = {seed:args.first_stock_seed+i for i,seed in enumerate(seeds)}
     manifest = dict(status="running", baseline=BASELINE, coverage=COVERAGE, months=months, window=[first,last],
+                    quote_reference_rule=cfg.pricing.quote_reference_rule, opening_decision_rule=cfg.pricing.opening_decision_rule,
                     source_config=str(args.config.resolve()), targets=TARGETS, scales=scales, sources=[NYCHVS,RGB],
                     training=args.training_seeds, validation=args.validation_seeds, stock_seeds=stock,
                     immigration_rate=args.immigration_rate, information=args.information, spending_grid=args.spending,

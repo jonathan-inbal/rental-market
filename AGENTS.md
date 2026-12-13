@@ -3,11 +3,10 @@
 - Treat user instructions about model behavior, calibration and defaults as lasting
   changes to the source code and checked-in configuration. Use temporary run
   overrides only when the user explicitly requests a one-off experiment.
-- The standard opening target is 720 willing households (80% of 900 opening rentals). Each applicant draws up to 40 vacancies uniformly at month zero. Subsequent searches use the tenant’s information fraction of available listings. The active baseline is
-  `configs/city_900_units_720_households_360_months.toml`. Single runs, comparisons
+- The standard opening target is 630 willing households (70% of 900 opening rentals). Each applicant draws up to 40 vacancies uniformly at month zero. Subsequent searches use the tenant’s information fraction of available listings. The active baseline is
+  `configs/city_900_units_630_households_360_months.toml`. Single runs, comparisons
   and sweeps use the shared default path from `rental_abm.config`. Its nine
-  neighborhoods each have 100 opening rentals and 100 units initially in an
-  alternative use. Its 90 owners each hold ten opening rentals and ten randomly
+  neighborhoods each have 100 opening rentals and 100 dormant conversion units. Its 90 owners each hold ten opening rentals and ten randomly
   assigned reserve rights. A reserve unit joins the rental occupancy denominator
   on its first admission and remains in that denominator thereafter.
 - Policy comparisons should use an identical initialized city by default. Save
@@ -45,33 +44,34 @@
   When a run is requested, verify its resolved settings through the standard
   run command. Sweeps supply parameters to the shared model, and recurring
   reports belong in the shared reporting code.
-- Standard fixed monthly upkeep uses quality bands. With the $200 base it is
-  $1,000 at quality 1, $450 in the middle band, and $700 at quality 10.
+- Standard supply uses one dwelling class. Quality measures physical condition. With the
+  $200 base, fixed upkeep is $1,631.25 at condition 0, $1,000 at 1 and $495 at 3. It is $450 just above
+  3 through 4, then decreases linearly to $400 at 10. The separate rent-based tax
+  defaults to `economy.tax_rate = 0.0`. A positive rate applies to comparable
+  monthly rent for active stock, billed monthly and reassessed annually by default. Construction instead uses the unit’s own last rent actually charged, with a zero base until its first paid settlement.
   The tenant quality term has diminishing returns and a persistent household
   offset. Its neutral quality is 2.5, 4 and 5 at the opening residents’ mean,
   95th and 99th percentile incomes. See [the model equations](docs/model.md#preferences-and-spending).
 - The standard city uses `LandlordAppraisal` and `RentForecast` for landlord
   cash flows. Listings and renewals use a fixed 36 months including vacancy. Use the current-run
-  adaptive match hazard, a first signed term and a new retention decision at each subsequent expiry. Withdrawn units cost $100 per month, never-admitted rights cost zero and fixed-price construction carries ordinary upkeep. Renewals
+  adaptive match hazard, a first signed term and a new retention decision at each subsequent expiry. Withdrawn units cost $100 per month, never-admitted rights cost zero and fixed upkeep is suspended throughout renovation and resumes at handover. Renewals
   offer 95% of the lower of the equivalent rent from reletting and the
   replacement ask, with a current-rent floor and a legal ceiling. Vacant asks are
-  capped at 120% of the quality-linked bucket mean. Sample distinct local listing
-  spells from the preceding 12 months at their lowest advertised price in the window.
-  Sort into ten equal-frequency price buckets and target the mean for the unit’s quality. Adjust the pricing
-  benchmark up for newer peer listings and down for older ones. Infeasible vacancies accumulate vacant
-  months without an offer. Opening proposals are twice fixed upkeep. Original
+  capped at 120% of the observed local condition-specific asking reference. Group uncapped public asks and achieved new-lease rents by actual peer condition and apply count-weighted monotone fits to grade medians. Compare feasible quotes on the 36-month calendar. Infeasible vacancies accumulate vacant
+  months without an offer. At each new listing, sample the public ask uniformly within ±5% of the feasible target and within its floor and cap (`pricing.opening_listing_error_rate`). The draw is fixed for that vacancy spell. At month zero, anchor the target to twice the original stock’s mean fixed upkeep and add $50 per condition point relative to the original stock’s mean condition. Original
   units draw a reservation profit of 10–40% of fixed upkeep. Reserve units start at
-  quality 1 and draw 50–200%. Use reservation profit for entry and re-entry. Hold the opening ask for six rounds,
+  condition 0 with zero dormant value. Their supply decision compares a funded full renovation with leaving the unit dormant at $0. Below condition 1, a full renovation must finish before listing. Original units retain their reservation-profit rule. Hold the opening ask for six rounds,
   cut 10% once, then cut another 5% once after twelve vacant rounds, subject to the floor and ceilings. After twelve complete vacant months, withdraw only
   if the expected additional wait for rent exceeds six months, in every policy. Each withdrawal draws a uniform 6–18 month cooldown before either
-  relisting or renovation (`pricing.withdrawal_cooldown_months`). Dormant stock may enter
-  directly or through construction. Ordinary
+  relisting or renovation (`pricing.withdrawal_cooldown_months`). A standard reserve joins admitted stock at the start of full renovation and becomes available to tenants at completion. Ordinary
   projects cost $15,000/$40,000 for +1/+2, take one/three months respectively,
   and have a 120-month valuation. Full renovations have absolute targets 4–10,
-  take eight months and have a 240-month valuation. Both include
-  construction upkeep and subsequent vacancy. The accompanying archive backtest
+  take eight months and have a 240-month valuation. Both include the invoice, time without rent and post-handover upkeep during vacancy and occupancy. The accompanying archive backtest
   and opening-price audit are described in [the landlord specification](docs/landlord-profit.md).
 - Pricing and long-horizon appraisals use the same lease calendar. Use visible completed expiries in the current run for retention, preserve the unit's scheduled wear during construction and operation, and update condition-related expenses and successor rents. Older resolved runs replay their archived cash-flow rule.
 - Keep the evidence estimator, investment valuation and action comparison independently swappable. The standard forecast uses up to 36 completed months of the subject’s outcomes at its current quality and 12 months of owner-visible local observations. For an upgrade, evaluate comparable apartments at the target quality and feasible price after construction. Compare each project with actually available alternatives on its own horizon. Credit future outside use on paths still vacant when the wait-based withdrawal review permits exit. Keep the candidate decisions and rejection reasons in the standard run output.
   With the original joint, baseline and schedule archives supplied explicitly, reproduce the fit and held-out error tables with
   `analysis/local_landlord_forecasts/validate_tenancy_forecast.py`.
+
+- Household decisions and affordability use the offered lease term, including in buyout negotiations. The 20-year annuity determines the installment. Standard tenant ages are fixed, with birth-year progression available independently of historical retirement and mortality. Suburban rent uses the latest ask per citywide public vacancy spell in the trailing year, including regulated listings. Every hypothetical later vacancy has its own markdown and withdrawal clock.
+- All owners appraise dormant reserve targets together in months 1, 13, 25, … using their own information sets. Monthly funding combines those stored NPVs with eligible projects on admitted stock and takes the highest affordable incremental dollar NPV first. Cash at the appraisal date does not restrict which targets are valued. [Capital allocation](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)

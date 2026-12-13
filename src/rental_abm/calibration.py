@@ -36,7 +36,8 @@ def save_calibration(path):
     months = pd.read_csv(path/"monthly.csv").set_index("month")
     group = residents[residents.month.gt(0)].groupby("month")
     frame = pd.DataFrame(index=months.index)
-    frame["available_rental_vacancy"] = listed_vacancy_rate(path, months.occupied_count)
+    frame["available_rental_vacancy"] = (months.listed_available_vacancy_rate if "listed_available_vacancy_rate" in months
+                                         else listed_vacancy_rate(path, months.occupied_count))
     frame["median_monthly_rent"] = group.rent.median()
     frame["median_annual_household_income"] = 12 * group.income.median()
     frame["median_rent_burden"] = group.burden.median()
@@ -73,36 +74,70 @@ def save_calibration(path):
             if event.get("effective_month", event["month"]) > 0:
                 offers.append(profit_offer(event))
             continue
-        if not any(mark in line for mark in ('"rent_review"', '"renovation_valued"', '"lease_started"')):
+        if not any(mark in line for mark in ('"rent_review"', '"renovation_valued"', '"lease_started"',
+                                             '"move_scheduled"', '"buyout_scheduled"')):
             continue
         event = json.loads(line)
         key = event.get("apartment_id")
+        if event["event"] in ("move_scheduled", "buyout_scheduled"):
+            row = projects.get(event.get("destination_id"))
+            if row is not None and event["month"] >= row["completion_month"] and pd.isna(row["actual_agreement_wait"]):
+                row["actual_agreement_wait"] = event["month"]-row["completion_month"]
+                row["achieved_rent"] = event["destination_rent"]
+                row["relet_status"] = "agreed_awaiting_first_occupancy"
+            continue
         if event["event"] == "rent_review" and event.get("tenant_id"):
             renewal_keys.add((event["tenant_id"],event["month"]))
             if event.get("occupied"):
                 renewed_units.add((event["month"],key))
         elif event["event"] == "renovation_valued":
             if key in projects:
+                projects[key]["relet_status"] = "superseded"
                 completed.append(projects.pop(key))
             start = event.get("start_month", event["month"])
             projects[key] = dict(apartment_id=key, start_month=start, completion_month=start+event["duration"],
-                                 expected_rent=event["expected_rent"], expected_wait=event.get("expected_relet_months"),
-                                 achieved_rent=np.nan, actual_wait=np.nan)
+                                 expected_rent=event["expected_rent"], expected_agreement_wait=event.get("expected_relet_months"),
+                                 expected_move_in_wait=event.get("expected_move_in_months"),
+                                 relet_forecast_rounds=event.get("relet_forecast_rounds"),
+                                 relet_status="unobserved",
+                                 achieved_rent=np.nan, actual_agreement_wait=np.nan, actual_move_in_wait=np.nan)
         elif event["event"] == "lease_started" and key in projects:
+            if event["month"] < projects[key]["completion_month"]:
+                continue
             row = projects.pop(key)
-            row.update(achieved_rent=event["rent"], actual_wait=event["month"]-row["completion_month"])
+            agreement = event.get("agreement_month")
+            row["actual_move_in_wait"] = event["month"]-row["completion_month"]
+            if pd.isna(row["actual_agreement_wait"]) and agreement is not None:
+                row["actual_agreement_wait"] = agreement - row["completion_month"]
+            if pd.isna(row["achieved_rent"]):
+                row["achieved_rent"] = event["rent"]
+            row["relet_status"] = "agreement_date_unknown" if pd.isna(row["actual_agreement_wait"]) else "observed"
             completed.append(row)
     transitions["renewed"] = [key in renewal_keys for key in zip(transitions.tenant_id, transitions.month)]
     transitions.groupby(["age_band","tenure_band"],observed=True).agg(
         household_months=("moved","size"), moves=("moved","sum"), renewals=("renewed","sum"),
         monthly_move_rate=("moved","mean"), monthly_renewal_rate=("renewed","mean")).to_csv(path/"mobility_by_age_tenure.csv")
     forecasts = pd.DataFrame([*completed, *projects.values()], columns=["apartment_id", "start_month",
-                            "completion_month", "expected_rent", "expected_wait", "achieved_rent", "actual_wait"])
+                            "completion_month", "expected_rent", "expected_agreement_wait", "expected_move_in_wait",
+                            "achieved_rent", "actual_agreement_wait", "actual_move_in_wait", "relet_status", "relet_forecast_rounds"])
     forecasts = forecasts.loc[forecasts.start_month.gt(burn_in)].copy()
-    forecasts["rent_error"] = forecasts.achieved_rent - forecasts.expected_rent
-    forecasts["wait_error"] = forecasts.actual_wait - forecasts.expected_wait
-    forecasts["unobserved_relet"] = forecasts.achieved_rent.isna()
+    horizon = pd.to_numeric(forecasts.relet_forecast_rounds)
+    late = forecasts.actual_agreement_wait.ge(horizon)
+    forecasts.loc[late, "relet_status"] = "agreed_after_forecast_window"
+    unobserved = forecasts.relet_status.eq("unobserved")
+    forecasts.loc[unobserved & (months.index.max()-forecasts.completion_month+1 < horizon), "relet_status"] = "right_censored"
+    forecasts.loc[unobserved & (months.index.max()-forecasts.completion_month+1 >= horizon), "relet_status"] = "unlet_through_forecast_window"
+    measured = forecasts.actual_agreement_wait.notna() & ~late
+    forecasts["rent_error"] = (forecasts.achieved_rent - forecasts.expected_rent).where(measured)
+    for clock in ("agreement", "move_in"):
+        forecasts[f"{clock}_wait_error"] = (forecasts[f"actual_{clock}_wait"] - forecasts[f"expected_{clock}_wait"]).where(measured)
+    # Historical readers use these aliases for the match forecast. Both sides use the agreement clock.
+    forecasts["expected_wait"] = forecasts.expected_agreement_wait
+    forecasts["actual_wait"] = forecasts.actual_agreement_wait
+    forecasts["wait_error"] = forecasts.agreement_wait_error
+    forecasts["unobserved_relet"] = forecasts.actual_move_in_wait.isna()
     forecasts.to_csv(path/"renovation_forecast_errors.csv", index=False)
+    forecasts.relet_status.value_counts().rename_axis("relet_status").rename("projects").to_csv(path/"renovation_forecast_counts.csv")
 
 
     if shared:

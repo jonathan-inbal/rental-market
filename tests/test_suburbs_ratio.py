@@ -43,7 +43,7 @@ class SuburbsRatioTests(unittest.TestCase):
             with self.subTest(config=path.name):
                 economy = load_config(path).economy
                 self.assertEqual(economy.suburbs_occupancy_base, "all_units")
-                self.assertEqual(economy.suburbs_rent_index, "active_market_rents")
+                self.assertEqual(economy.suburbs_rent_index, "vacancy_listings")
                 self.assertEqual(economy.suburbs_pricing_mode, "median_ratio")
                 self.assertFalse(economy.suburbs_maintenance_floor_enabled)
         s = self.simulation(suburbs_occupancy_base="all_units")

@@ -22,8 +22,13 @@ ANNUAL_HAZARD = (
 
 
 def initialize_lifecycle(tenant, economy, seed):
+    tenant.age_advances = economy.tenant_aging_enabled or economy.lifecycle_enabled
+    if not economy.lifecycle_enabled:
+        tenant.retirement_month = tenant.demographic_exit_month = None
+        tenant.retirement_ratio = 1.
+        return
     age = tenant.age_at(tenant.arrival_month)
-    if not economy.lifecycle_enabled or age is None or tenant.demographic_exit_month is not None:
+    if age is None or tenant.demographic_exit_month is not None:
         return
     # A new older draw already has an age-conditioned income.
     to_retirement = max(0, math.ceil((economy.retirement_age - age) * 12))

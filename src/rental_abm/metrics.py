@@ -11,7 +11,7 @@ def average(values):
     return mean(values) if values else None
 
 
-def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_cost=DEFAULT_WITHDRAWN_MONTHLY_COST):
+def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_cost=DEFAULT_WITHDRAWN_MONTHLY_COST, tax_rate=0.):
     leases = list(city.leases.values())
     regulated = [l for l in leases if policy.regulated(city.apartments[l.apartment_id])]
     unregulated = [l for l in leases if not policy.regulated(city.apartments[l.apartment_id])]
@@ -27,23 +27,39 @@ def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_
     construction = by_event["renovation_started"]
     departed = Counter(a["tenant"]["status"] for a in city.archived_tenants.values())
     income = sum(l.rent for l in leases)
-    withdrawn_costs = withdrawn_monthly_cost * sum(a.state == "withdrawn" for a in city.apartments.values())
-    operating = sum(a.operating_cost for a in city.apartments.values() if a.upkeep_due) + withdrawn_costs
-    withdrawn = sum(a.withdrawn for a in city.apartments.values())
+    withdrawn = sum(a.state == "withdrawn" for a in city.apartments.values())
+    withdrawn_costs = withdrawn_monthly_cost * withdrawn
+    operating = sum(a.rental_operating_bill(tax_rate) for a in city.apartments.values()) + withdrawn_costs
     renovating = sum(a.state == "renovating" for a in city.apartments.values())
     renovation_costs = sum(ev["cost"] for ev in construction)
     buyout_and_turnover_costs = sum(ev["payment"] + ev["turnover_cost"] for ev in completed)
     active = len(city.apartments) - withdrawn - renovating
     market_vacancies = active - len(leases)
     quality_by_type = {True: [], False: []}
+    original_quality, reserve_quality = [], []
+    active_by_type = {True: 0, False: 0}
     for apartment in city.apartments.values():
-        quality_by_type[policy.regulated(apartment)].append(apartment.quality)
+        kind = policy.regulated(apartment)
+        quality_by_type[kind].append(apartment.quality)
+        cohort = reserve_quality if apartment.is_reserve else original_quality
+        cohort.append(apartment.quality)
+        if apartment.on_market:
+            active_by_type[kind] += 1
+    listed = sum(unit.last_listing_month is not None for unit in city.available())
+    vacancy_by_type = {}
+    for kind, name, occupied in ((True, "stabilized", len(regulated)), (False, "unregulated", len(unregulated))):
+        stock = active_by_type[kind]
+        vacant = stock - occupied
+        vacancy_by_type[f"active_apartment_count_{name}"] = stock
+        vacancy_by_type[f"market_vacancy_count_{name}"] = vacant
+        vacancy_by_type[f"market_vacancy_rate_{name}"] = vacant / stock if stock else None
+        vacancy_by_type[f"physical_active_vacancy_rate_{name}"] = vacant / stock if stock else None
     return dict(
         month=city.month, scenario=scenario, apartment_count=len(city.apartments),
         physical_apartment_count=len(city.apartments) + len(city.reserve_apartments),
         unactivated_reserve_count=len(city.reserve_apartments),
         reserve_activations=len(by_event["reserve_activated"]),
-        activated_reserve_count=sum(a.reserve_first_entry_month is not None for a in city.apartments.values()),
+        activated_reserve_count=len(reserve_quality), original_apartment_count=len(original_quality),
         occupied_count=len(leases), vacancy_count=len(city.apartments) - len(leases),
         vacancy_rate=1 - len(leases) / len(city.apartments) if city.apartments else None,
         withdrawn_count=withdrawn, renovating_count=renovating, active_apartment_count=active,
@@ -56,8 +72,17 @@ def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_
         average_quality=average(a.quality for a in city.apartments.values()),
         average_quality_stabilized=average(quality_by_type[True]),
         average_quality_unregulated=average(quality_by_type[False]),
+        admitted_apartment_count_stabilized=len(quality_by_type[True]),
+        admitted_apartment_count_unregulated=len(quality_by_type[False]),
+        average_quality_original=average(original_quality),
+        average_quality_occupied=average(city.apartments[l.apartment_id].quality for l in leases),
+        average_quality_admitted_reserve=average(reserve_quality),
+        listed_available_vacancy_rate=listed/(listed+len(leases)) if listed+len(leases) else None,
+        physical_active_vacancy_rate=market_vacancies/active if active else None,
+        admitted_stock_unoccupied_rate=1-len(leases)/len(city.apartments) if city.apartments else None,
         market_vacancy_count=market_vacancies,
         market_vacancy_rate=market_vacancies/active if active else None,
+        **vacancy_by_type,
         reserved_vacancy_count=len(city.reserved_ids()),
         new_lease_count=len(new),
         market_rent=average(r.rent for r in new),
@@ -74,6 +99,7 @@ def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_
         exits=sum(bool(ev["source_id"]) and not ev["destination_id"] and ev.get("exit_status") != "demographic_exit" for ev in relocations),
         suburbs_exits=sum(ev.get("exit_status") == "migrated_out" for ev in relocations),
         priced_out_exits=sum(ev.get("exit_status") == "priced_out" for ev in relocations),
+        priced_out_applicants=sum(ev.get("status") == "priced_out" for ev in by_event["entry_declined"]),
         priced_out_unseen=causes["affordable_listing_unseen"],
         priced_out_no_listing=causes["no_affordable_listing"],
         priced_out_forecast=causes["affordable_visible_forecast_infeasible"],

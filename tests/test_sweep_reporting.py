@@ -3,15 +3,66 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 from matplotlib import pyplot as plt
 
 from rental_abm.config import SCENARIOS, STANDARD_TEST_SHARES
+from rental_abm.plotting import save_figure
 from rental_abm.sweep_reporting import SUMMARY_PLOTS, plot_sweep, save_cumulative_surplus_tables, save_sweep_reports, save_surplus_matrices, save_welfare_surface
 from rental_abm.welfare import PRODUCER_SURPLUS_BASIS
 
 
 class SweepReportingTests(unittest.TestCase):
+    def test_three_policy_surface_uses_verified_ledgers_and_a_common_welfare_scale(self):
+        rates, scores = [.05, .06, .07, .08, .09], [.25, .5, .75, 1.]
+        shares = dict(free_market=0., stabilized=.5, buyout_reset=1.)
+        meta = dict(response_surface=True, seed=73129, months=360, report_burn_in_months=120,
+                    scenarios=list(shares), stabilized_shares=shares, immigration_rates=rates, information_scores=scores)
+        records, expected = [], {}
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            for n, policy in enumerate(shares):
+                for i, rate in enumerate(rates):
+                    for j, score in enumerate(scores):
+                        folder = root / f"{policy}_{i}_{j}"
+                        folder.mkdir()
+                        amount = 10000*(n-1) + 500*i + 100*j
+                        ledger = pd.DataFrame(dict(month=range(120, 361), consumer_surplus=amount-123,
+                                                   producer_surplus=123, social_surplus=amount))
+                        ledger.loc[0, ["consumer_surplus", "social_surplus"]] += 9e9
+                        ledger.to_csv(folder/"monthly_surplus.csv", index=False)
+                        records.append(dict(seed=73129, scenario=policy, immigration_rate=rate,
+                                            information_score=score, run_directory=folder.name))
+                        expected[policy, rate, score] = 240*amount
+            summary = pd.DataFrame(records[::-1])
+
+            def check_figure(fig, path, **kwargs):
+                self.assertEqual([a.get_title() for a in fig.axes],
+                                 ["Free market", "50% stabilized, no buyouts", "100% stabilized, buyouts + resets"])
+                first = fig.axes[0]
+                for ax in fig.axes:
+                    np.testing.assert_array_equal(ax.get_xticks(), scores)
+                    np.testing.assert_array_equal(ax.get_yticks(), np.array(rates)*100)
+                    self.assertEqual(ax.get_zlim(), first.get_zlim())
+                    self.assertIs(ax.collections[0].norm, first.collections[0].norm)
+                return save_figure(fig, path, **kwargs)
+
+            # Exercise the sweep's real report entry point. Other figures have their own tests.
+            with (patch("rental_abm.sweep_reporting.plot_sweep"),
+                  patch("rental_abm.sweep_reporting.save_surplus_matrices"),
+                  patch("rental_abm.sweep_reporting.save_cumulative_surplus_tables"),
+                  patch("rental_abm.sweep_reporting.save_figure", side_effect=check_figure)):
+                save_sweep_reports(summary, root, meta, batch_plots=False)
+            data = pd.read_csv(root/"welfare_surface.csv")
+            self.assertTrue(data.first_month.eq(121).all() and data.last_month.eq(360).all())
+            self.assertEqual(data.set_index(["scenario", "immigration_rate", "information_score"]).social_surplus.to_dict(), expected)
+            self.assertTrue((root/"welfare_surface.png").read_bytes().startswith(b"\x89PNG"))
+            self.assertTrue((root/"welfare_surface.pdf").read_bytes().startswith(b"%PDF"))
+            for invalid in (summary.iloc[1:], pd.concat([summary, summary.iloc[[0]]])):
+                with self.assertRaisesRegex(ValueError, "exactly one run"):
+                    save_welfare_surface(invalid, root, meta)
+
     def test_standard_grid_labels_both_coverages_in_all_five_welfare_matrices(self):
         original = self.summary[self.summary.scenario.eq("free_market")]
         frame = pd.concat([original.assign(scenario=policy) for policy in STANDARD_TEST_SHARES])

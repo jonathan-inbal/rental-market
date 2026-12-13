@@ -22,6 +22,19 @@ class VacancyPricingTests(unittest.TestCase):
         self.price(s, 3)
         self.assertAlmostEqual(s.city.apartments['A4'].asking_rent, 960.4)
 
+    def test_comparable_pricing_applies_the_error_at_posting(self):
+        cfg = config("free_market")
+        s = Simulation(replace(cfg, pricing=replace(cfg.pricing, opening_listing_error_rate=.05)))
+        s.rules.pricing = lambda *args, **kwargs: 1000.
+        self.price(s, 1)
+        unit = s.city.apartments["A4"]
+        opening = unit.asking_rent
+        self.assertTrue(950. < opening < 1050.)
+        self.assertNotEqual(opening, 1000.)
+        self.assertEqual(opening, s.city.posted_rents[1][unit.id].rent)
+        self.price(s, 2)
+        self.assertAlmostEqual(unit.asking_rent, .98 * opening)
+
     def test_new_vacancy_starts_a_new_listing(self):
         s = Simulation(config('free_market'))
         s.rules.pricing = lambda *args, **kwargs: 1000

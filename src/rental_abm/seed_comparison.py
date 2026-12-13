@@ -9,7 +9,6 @@ import numpy as np
 import pandas as pd
 
 from .calibration import listed_vacancy_rate
-from .config import FOUR_POLICY_SHARES
 from .joint_calibration import window_rows
 from .plotting import COLORS, save_figure
 from .report_window import burn_in_for_run
@@ -27,6 +26,7 @@ POLICY_LABELS = {
     "stabilized": "50% stabilized, no buyouts, perpetual cap",
     "buyout_reset": "100% stabilized, buyouts, vacancy resets",
     "stabilized_full": "100% stabilized, no buyouts, perpetual cap",
+    "buyout_reset_half": "50% stabilized, buyouts, vacancy resets",
 }
 
 SEED_METRICS = {"final_mean_occupied_rent": "Final mean rent",
@@ -52,7 +52,7 @@ def housing_window(path, first, last, columns):
 def save_window_tables(summary, seeds, rates, folder, first, last):
     """Sum monthly welfare and equally weight months and seeds for market averages."""
     keys = ["immigration_rate", "scenario", "seed"]
-    grid = pd.MultiIndex.from_product([rates, FOUR_POLICY_SHARES, seeds], names=keys)
+    grid = pd.MultiIndex.from_product([rates, list(dict.fromkeys(summary.scenario)), seeds], names=keys)
     runs = summary.set_index(keys)
     if not runs.index.is_unique or set(runs.index) != set(grid):
         raise ValueError("The window report requires one run per rate, policy, and seed")
@@ -66,7 +66,7 @@ def save_window_tables(summary, seeds, rates, folder, first, last):
         raise ValueError(f"Invalid report window {first} through {last}")
     welfare = {"consumer_surplus": "consumer_surplus_usd", "producer_surplus": "producer_surplus_usd",
                "social_surplus": "total_social_welfare_usd"}
-    housing = {"avg_rent_overall": "average_monthly_rent_usd", "available_rental_vacancy": "average_vacancy_rate_pct",
+    housing = {"avg_rent_overall": "average_monthly_rent_usd", "available_rental_vacancy": "average_listed_available_vacancy_rate_pct",
                "average_quality": "average_apartment_condition"}
     records = []
     for run in runs.loc[grid].itertuples():
@@ -80,7 +80,7 @@ def save_window_tables(summary, seeds, rates, folder, first, last):
         market = housing_window(path, first, last, ["avg_rent_overall", "average_quality"])
         totals = accounts[list(welfare)].sum().rename(welfare)
         means = market[list(housing)].mean(skipna=False).rename(housing)
-        means["average_vacancy_rate_pct"] *= 100
+        means["average_listed_available_vacancy_rate_pct"] *= 100
         records.append({**totals.to_dict(), **means.to_dict()})
 
     results = pd.DataFrame(records, index=grid)
@@ -112,7 +112,9 @@ def plot_average_rent(housing_csv):
     window = re.fullmatch(r"housing_months_(\d+)_(\d+)", path.stem)
     period = f"Months {window[1]}–{window[2]}  ·  " if window else ""
     fig.text(.12, .87, period + "Occupied leases  ·  Equal weight per month and seed", color="#465668")
-    for (scenario, policy), marker in zip(POLICY_LABELS.items(), ["o", "s", "^", "D"]):
+    for (scenario, policy), marker in zip(POLICY_LABELS.items(), ["o", "s", "^", "D", "P"]):
+        if policy not in data:
+            continue
         ax.plot(data.index, data[policy], label=policy, color=COLORS[scenario], marker=marker, lw=2)
     ax.legend(loc="lower left", bbox_to_anchor=(0, 1.02), ncol=2, frameon=False, fontsize=9)
     ax.set_xticks(data.index, [f"{value:g}%" for value in data.index])
@@ -147,11 +149,12 @@ def plot_free_market_rent_vacancy(summary, folder, first, last):
     columns = ["annual_immigration_rate_pct", "seed", "month", "vacancy_rate_pct", "mean_monthly_rent_usd"]
     points = pd.concat(records, ignore_index=True)[columns]
     output = folder / f"free_market_rent_vs_vacancy_months_{first}_{last}"
+    points["listed_available_vacancy_rate_pct"] = points.vacancy_rate_pct
     points.to_csv(output.with_suffix(".csv"), index=False)
 
     fig, ax = plt.subplots(figsize=(9, 5.7))
     fig.subplots_adjust(left=.11, right=.97, top=.81, bottom=.16)
-    fig.text(.11, .94, "Free-market rent and vacancy", size=19, weight="bold", color="#243449")
+    fig.text(.11, .94, "Free-market rent and publicly listed vacancy", size=19, weight="bold", color="#243449")
     seed_count = runs.seed.nunique()
     fig.text(.11, .887, f"Months {first}–{last}  ·  {seed_count} seeds  ·  Labels give annual potential immigration",
              color="#465668")
@@ -190,7 +193,7 @@ def plot_stacked_welfare(welfare_csv):
     data = pd.read_csv(path, usecols=["policy", rate, consumer, producer, social],
                        float_precision="round_trip")
     rates = sorted(data[rate].unique())
-    policies = list(POLICY_LABELS.values())
+    policies = [label for label in POLICY_LABELS.values() if label in set(data.policy)]
     grid = pd.MultiIndex.from_product([policies, rates], names=["policy", rate])
     data = data.set_index(["policy", rate]).reindex(grid)
     if not rates or not np.isfinite(data.to_numpy()).all():
@@ -199,7 +202,10 @@ def plot_stacked_welfare(welfare_csv):
         raise ValueError("The mean consumer and producer surpluses do not sum to mean social surplus")
 
     values = data / 1e6
-    fig, axes = plt.subplots(2, 2, sharey=True, figsize=(max(11, len(rates) * 1.55), 7.8))
+    fig, axes = plt.subplots((len(policies)+1)//2, 2, squeeze=False, sharey=True,
+                             figsize=(max(11, len(rates) * 1.55), 3.2*((len(policies)+1)//2)+1.4))
+    for ax in list(axes.flat)[len(policies):]:
+        ax.set_visible(False)
     fig.subplots_adjust(left=.10, right=.98, top=.80, bottom=.11, hspace=.43, wspace=.12)
     fig.text(.09, .94, "Social surplus by immigration rate", fontsize=21, weight="bold", color="#243449")
     window = re.fullmatch(r"welfare_months_(\d+)_(\d+)", path.stem)
@@ -232,7 +238,7 @@ def plot_stacked_welfare(welfare_csv):
 def save_seed_comparison(summary, seeds, rates, folder):
     """Positive differences mean the second seed produced a higher outcome."""
     keys = ["immigration_rate", "scenario"]
-    grid = pd.MultiIndex.from_product([rates, FOUR_POLICY_SHARES], names=keys)
+    grid = pd.MultiIndex.from_product([rates, list(dict.fromkeys(summary.scenario))], names=keys)
     sides = []
     for seed in seeds:
         side = summary.loc[summary.seed.eq(seed)].set_index(keys)
@@ -269,7 +275,7 @@ def plot_seed_comparison(comparison, seeds, rates, folder, *, window=None):
         difference = comparison[f"{metric}_seed_{seeds[1]}"] - baseline
         changes[metric] = difference.div(baseline.where(baseline.ne(0))) * 100
     period = f" · months {window[0]}–{window[1]}" if window else ""
-    _plot_seed_grid(pd.DataFrame(changes), list(FOUR_POLICY_SHARES), rates,
+    _plot_seed_grid(pd.DataFrame(changes), list(comparison.index.get_level_values("scenario").unique()), rates,
                         f"Percentage change from seed {seeds[0]} to seed {seeds[1]}{period}",
                         "Change relative to the first seed", folder / "seed_comparison.png")
 

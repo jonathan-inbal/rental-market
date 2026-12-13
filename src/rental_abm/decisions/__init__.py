@@ -1,4 +1,5 @@
 from functools import partial
+from dataclasses import replace
 from .interfaces import DecisionRules
 from .utility import log_housing_utility, income_budget, IncomeSensitiveUtility, QualityCurve
 from .search import uniform_search
@@ -20,7 +21,14 @@ PRICING_RULES = {"logistic": lambda cfg: LogisticPricing(cfg.pricing),
 LANDLORD_VALUATIONS = {"annuity": lambda cfg: annuity_bid, "funded_annuity": lambda cfg: funded_annuity_bid,
                        "funded_profit": lambda cfg: funded_profit_bid}
 BARGAINING_RULES = {"split_surplus": lambda cfg: split_surplus}
-VALUATIONS = {"frozen": lambda cfg, utility, consumption: FrozenForecast(cfg.economy, utility, consumption)}
+def frozen_housing_forecast(cfg, utility, consumption):
+    e = cfg.economy
+    if e.housing_forecast_rule == "lease_term":
+        e = replace(e, horizon=e.review_interval)
+    return FrozenForecast(e, utility, consumption)
+
+
+VALUATIONS = {"frozen": frozen_housing_forecast}
 
 
 def make_rules(cfg, *, utility=None, consumption=None):

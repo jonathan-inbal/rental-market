@@ -115,6 +115,8 @@ def parse_experiment_args(argv):
     parser.add_argument("--renovation-tenancy", choices=("displace","vacant_only"))
     parser.add_argument("--tenant-information", type=float)
     parser.add_argument("--landlord-information", type=float)
+    parser.add_argument("--saved-information", choices=("preserve","reassign"),
+                        help="For a supplied city, preserve stored scores or redraw from configured distributions. Explicit fixed-score overrides reassign that role by default.")
     parser.add_argument("--vacancy-belief-rule", choices=VACANCY_BELIEF_RULES)
     parser.add_argument("--months", type=int)
     parser.add_argument("--seed", type=int)
@@ -165,6 +167,12 @@ def comparison_config(parser, args):
         cfg = replace(cfg,economy=replace(cfg.economy,renovation_tenancy=args.renovation_tenancy))
     cfg = replace(cfg, economy=fixed_information_scores(cfg.economy, tenant=args.tenant_information,
                                                        landlord=args.landlord_information))
+    explicit = tuple(role for role in ("tenant","landlord") if getattr(args, role+"_information") is not None)
+    if args.saved_information == "preserve" and explicit:
+        parser.error("Preserving stored information conflicts with a fixed-score override")
+    if args.saved_information or explicit:
+        roles = ("tenant","landlord") if args.saved_information == "reassign" else explicit
+        cfg = replace(cfg, run=replace(cfg.run, reassign_information_roles=roles))
     if args.initial_stabilized_share is not None:
         if cfg.run.initial_state_path:
             parser.error("--initial-stabilized-share cannot change a saved initial state")
@@ -208,6 +216,9 @@ def main():
     seeds = str(cfg.run.seed) if args.replications == 1 else f"{cfg.run.seed} through {cfg.run.seed + args.replications - 1}"
     print(f"{len(args.scenarios)} policies | {100 * cfg.economy.immigration_rate:g}% annual immigration | "
           f"{cfg.run.months} months | seed {seeds} | {workers} workers")
+    print(f"Landlord pricing: {cfg.pricing.quote_reference_rule} / {cfg.pricing.opening_decision_rule}")
+    if cfg.economy.conversion_only_reserves and cfg.run.reserve_units_per_initial_unit:
+        print(f"Reserve reviews every {cfg.economy.reserve_appraisal_interval_months} months | monthly investment order: {cfg.economy.investment_priority}")
     for scenario in args.scenarios:
         share = shares.get(scenario, FIXED_POLICY_SHARES.get(scenario, cfg.run.initial_stabilized_share))
         if scenario == "free_market":
@@ -233,6 +244,11 @@ def main():
                     initialization_elapsed_seconds={},
                     initial_stabilized_share=cfg.run.initial_stabilized_share,
                     vacancy_belief_rule=cfg.pricing.vacancy_belief_rule,
+                    quote_reference_rule=cfg.pricing.quote_reference_rule, opening_decision_rule=cfg.pricing.opening_decision_rule,
+                    condition_upside_weight=cfg.pricing.condition_upside_weight,
+                    reserve_appraisal_interval_months=cfg.economy.reserve_appraisal_interval_months,
+                    investment_priority=cfg.economy.investment_priority,
+                    reassign_information_roles=cfg.run.reassign_information_roles,
                     immigration_rate=cfg.economy.immigration_rate,
                     inflation_rate=cfg.economy.inflation_rate,
                     stabilized_annual_cap=cfg.economy.inflation_rate if cfg.economy.stabilized_cap_mode == "inflation" else cfg.economy.annual_cap)

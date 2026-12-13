@@ -65,19 +65,37 @@ def decreasing_rates(probabilities, weights):
     return tuple(float(s/w) for s,w,n in blocks for _ in range(n))
 
 
+def posterior_match_rates(prices, knots, log_observed, qualities, target, matches, caps, base,
+                          price_width, quality_width, prior_rounds):
+    """Frequency of matching at each price knot, shrunk toward the owner's prior.
+
+    The last axes index prices and the owner's ordered observations. Any leading
+    rows are independent fits and can have different visibility and legal limits.
+    """
+    quality = np.exp(-.5*((qualities-target)/quality_width)**2)
+    weights = quality[..., None, :] * np.exp(-.5*((knots[..., :, None]-log_observed[..., None, :])/price_width)**2)
+    if caps is not None:
+        weights *= prices[..., :, None] <= np.asarray(caps)[..., None, :]
+    counts = weights.sum(axis=-1)
+    successes = (weights @ matches[..., None])[..., 0]
+    return (successes + prior_rounds*base)/(counts+prior_rounds), counts
+
+
 def local_match_rates(prior, asks, floor, milestones, offered, qualities, matches, target_quality,
-                      *, price_width, quality_width, prior_rounds):
+                      *, price_width, quality_width, prior_rounds, caps=None, extra_knots=(), with_support=False):
     """One Bernoulli trial per observed round, evaluated at that round's actual ask."""
     factors = np.cumprod([1.] + [1-rate for _,rate in milestones])
-    knots = np.log(np.maximum(.01, np.unique(np.maximum(floor, np.outer(asks, factors)))))
+    prices = np.unique(np.maximum(.01, np.r_[np.maximum(floor, np.outer(asks, factors)).ravel(), extra_knots]))
+    knots = np.log(prices)
     base = np.clip(prior.probability(np.exp(knots)), 1e-8, 1-1e-8)
     log_observed = np.log(np.maximum(.01, offered))
-    quality = np.exp(-.5*((qualities-target_quality)/quality_width)**2)
-    weights = quality * np.exp(-.5*((knots[:,None]-log_observed)/price_width)**2)
-    counts = weights.sum(axis=1)
-    rates = (weights @ matches + prior_rounds*base)/(counts+prior_rounds)
-    return LocalMatchRates(tuple(knots), decreasing_rates(rates, counts+prior_rounds), prior.reserved_share,
-                           prior.anchor, prior.vacancy_gap, prior.weights[1])
+    rates, counts = posterior_match_rates(prices, knots, log_observed, qualities, target_quality,
+        np.asarray(matches), caps, base, price_width, quality_width, prior_rounds)
+    fit = LocalMatchRates(tuple(knots), decreasing_rates(rates, counts+prior_rounds), prior.reserved_share,
+                          prior.anchor, prior.vacancy_gap, prior.weights[1])
+    if with_support:
+        return fit, tuple(counts[np.searchsorted(prices, np.maximum(.01, asks))])
+    return fit
 
 
 def market_prior(prior, peers, own, quality, asks, floor, pricing):
@@ -142,8 +160,11 @@ class ObservedRounds:
         key = owner.id, area, score
         if key not in self.samples:
             self.samples[key] = [r for oid, r in self.by_area.get(area, ())
-                if oid == owner.id or spell_draw(self.seed, owner.id, r.apartment_id, r.listing_start_month) < score]
-        return [r for r in self.samples[key] if r.apartment_id != exclude]
+                if oid == owner.id or score == 1. or
+                (score > 0. and spell_draw(self.seed, owner.id, r.apartment_id, r.listing_start_month) < score)]
+        rows = self.samples[key]
+        # Never-admitted reserve units have no local listing to exclude.
+        return rows.copy() if exclude not in self.peer_ids else [r for r in rows if r.apartment_id != exclude]
 
     def comparable_prices(self, f, rows, quality):
         """The ordinary feasible ask, nearby trial prices and comparable signed rents."""

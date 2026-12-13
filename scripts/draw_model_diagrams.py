@@ -87,10 +87,10 @@ def monthly_clock():
     opening = [
         (1.96, 1.36, "Assign units and households",
          "Nine neighborhoods start with 100 rentals each. Each of 90 owners gets ten opening rentals. Draw household traits, workplaces and search information."),
-        (3.68, 1.42, "Find 720 willing residents",
-         "Opening asks are twice fixed upkeep. Applicants compare up to 40 random vacancies with the suburbs. Recheck matches and draw replacements until 720 choose the city."),
+        (3.68, 1.42, "Find 630 willing residents",
+         "At mean condition, target twice mean fixed upkeep. Add $50 per condition point. Applicants compare up to 40 random vacancies with the suburbs until 630 choose city homes."),
         (5.48, 1.48, "Save the opening city",
-         "First lease terms are uniform from 1 to 12 months. Add 900 dormant reserve units. Copy the matched city and assign each policy’s regulated share."),
+         "First lease terms are uniform from 1 to 12 months. Add 900 dormant units at condition 0. Copy the matched city and assign each policy’s regulated share."),
     ]
     for y, h, title, body in opening:
         card(ax, left, y, w, h, title, body, GREY, size=11.6)
@@ -110,7 +110,7 @@ def monthly_clock():
         ("4   Set suburban rent and run the shared search",
          "Use pre-search city occupancy to price the suburbs. Issue eligible buyout offers. Shuffle the seekers and resolve each household’s choice in turn."),
         ("5   Settle and record the month",
-         "Archive departures, refresh neighborhoods, collect rent and pay upkeep on active and renovating units. Save events, accounts and histories."),
+         "Archive departures, refresh neighborhoods, collect rent and pay upkeep on active rentals. Upkeep resumes at renovation handover. Save events and histories."),
     ]
     for i, (title, body) in enumerate(steps):
         y = 1.96 + i * 1.27
@@ -128,11 +128,11 @@ def owner_decisions():
                     "The same local forecast supports four decisions. The alternative use of the unit and the time horizon change with the decision.",
                     2, "Code: MarketMonth.from_city  •  LandlordAppraisal  •  RentForecast  •  Simulation._withdraw_long_vacancies and _reactivate_withdrawn")
     card(ax, .60, 1.70, 4.30, 1.63, "What the owner can observe",
-         "Sample distinct neighborhood listing spells from the previous 12 months. Each counts once at its lowest ask. Observe current vacancy and time listed. Signed rents provide fallback evidence.", BLUE, size=11.5)
+         "Sample 12 months of local listings. Observe condition, uncapped asks, agreed rents and match outcomes. Repeated failures at the subject’s ask inform its demand forecast.", BLUE, size=11.5)
     card(ax, 5.20, 1.70, 4.00, 1.63, "Estimate discounted net income",
          "Forecast time to first payment, then renewal or vacancy at each annual expiry. Discount collected rent and operating costs. Use the unit’s wear clock for future upkeep and successor rents.", GOLD, size=11.5)
     card(ax, 9.50, 1.70, 4.30, 1.63, "Which prices are feasible?",
-         "Quality selects one of ten ordered price buckets. Adjust its mean for current listing ages. Apply legal limits, upkeep floor and a ceiling of 120% of the raw bucket mean.", BLUE, size=11.5)
+         "Fit local asking and achieved rents by physical condition. Compare feasible asks using expected profit. Apply legal limits, upkeep and 120% of the observed asking reference.", BLUE, size=11.5)
     arrow(ax, [(4.90, 2.49), (5.20, 2.49)])
     arrow(ax, [(9.50, 2.49), (9.20, 2.49)])
     xs, width = [.60, 3.95, 7.30, 10.65], 3.15
@@ -140,9 +140,9 @@ def owner_decisions():
     ax.plot([7.20, 7.20], [3.33, 3.58], color=LINE, lw=1.25)
     ax.plot([centers[0], centers[-1]], [3.58, 3.58], color=LINE, lw=1.25)
     decisions = [
-        ("List or renew", "36 months including vacancy\nTarget the bucket mean. For renewal, discount the lower of the replacement ask and its equivalent monthly rent by 5%. Apply current rent and legal bounds. Reprice if the tenant leaves."),
+        ("List or renew", "36 months including vacancy\nChoose a feasible ask by expected profit. For renewal, discount the lower of the replacement ask and its equivalent monthly rent by 5%. Apply current rent and legal bounds. Reprice if the tenant leaves."),
         ("Renovate", "+1 or +2 costs $15k or $40k, takes 1 or 3 months, and uses 120 months of cash flows. A full project targets quality 4–10 over 8 months and uses 240 months. Compare funded gains over the as-is alternative."),
-        ("Admit a reserve unit", "For direct entry, value 36 months including vacancy. Compare expected net rent with the unit’s reservation profit. Entry through a funded renovation uses the project horizon."),
+        ("Convert a reserve unit", "At year start, use each owner’s local evidence to value all targets 4–10 over 240 months. Each month fund the highest affordable NPV. A converted unit can list after eight months."),
         ("Offer a buyout", "240 months\nCompare releasing the unit with the no-deal path. Limit the gain by available cash, deduct the $500 turnover fee, and offer only a positive amount at an eligible expiry."),
     ]
     for x, center, (title, body) in zip(xs, centers, decisions):
@@ -162,7 +162,7 @@ def household_choices():
                     "The household compares discounted utility on its turn. A listing taken by an earlier household disappears from the next household’s choices.",
                     3, "Code: Simulation._buyouts and _ordinary_choices  •  FrozenForecast  •  minimum_ask  •  Transactions.complete_expiry_buyout")
     card(ax, .60, 1.68, 6.30, 1.02, "Join one shuffled queue",
-         "Shuffle entrants, notice and expiry cohorts, buyout recipients and households forced to move. Applicants accrue at 720 × annual immigration rate / 12 per month.", BLUE, size=11.7)
+         "Shuffle entrants, notice and expiry cohorts, buyout recipients and households forced to move. Applicants accrue at 630 × annual immigration rate / 12 per month.", BLUE, size=11.7)
     card(ax, 7.50, 1.68, 6.30, 1.02, "Sample available listings",
          "Draw the visible fraction of available listings. At expiry add remembered listings still available at today’s ask. Include the renewal and suburbs when feasible.", BLUE)
     arrow(ax, [(6.90, 2.19), (7.50, 2.19)])
@@ -173,14 +173,14 @@ def household_choices():
     ax.plot([3.75, 10.65], [4.39, 4.39], color=LINE, lw=1.25)
     for x in [3.75, 10.65]:
         arrow(ax, [(x, 4.39), (x, 4.62)])
-    card(ax, .60, 4.62, 6.30, 1.53, "Ordinary choice   /   36-month forecast",
+    card(ax, .60, 4.62, 6.30, 1.53, "Ordinary choice   /   offered lease term",
          "At notice, reserve a city favorite at its ask if it still beats the runner-up with a $50 monthly premium. Otherwise wait. At expiry compare the renewal, visible or remembered homes, and the suburbs.", GREEN, size=11.9)
-    card(ax, 7.50, 4.62, 6.30, 1.53, "Positive buyout offer   /   240-month forecast",
+    card(ax, 7.50, 4.62, 6.30, 1.53, "Positive buyout offer   /   offered lease term",
          "First test the ordinary choice with zero payment. If the tenant would leave anyway, use that outcome. Otherwise try the owner’s maximum on the best destination and solve for the least compensation the tenant would accept there.", GOLD, size=11.9)
     for x in [3.75, 10.65]:
         arrow(ax, [(x, 6.15), (x, 6.50)])
     card(ax, .60, 6.50, 6.30, 1.63, "Record the ordinary outcome",
-         "Stay or renew, sign a city lease, or leave for the suburbs. A forced resident with no feasible city choice or affordable suburbs is recorded as priced out. An unsuccessful new applicant is recorded as entry rejected.", GREY, size=12)
+         "Stay or renew, sign a city lease, or leave for the suburbs. A resident unable to afford either location is priced out. An applicant unable to afford city or suburbs is also priced out.", GREY, size=12)
     card(ax, 7.50, 6.50, 6.30, 1.63, "Settle the bargain or return to ordinary choice",
          "Split the difference between the tenant minimum and owner maximum 50/50. Recheck funding and improvement. A completed deal transfers the lump sum and models tenant income as a 20-year annuity. A failed deal goes back to the zero-payment comparison.", GREY, size=11.8)
     return fig

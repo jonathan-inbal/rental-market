@@ -3,7 +3,6 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import pickle
-from unittest.mock import patch
 
 from branches import FIRST, ListingExperiment, append_csv, event_digest
 from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
@@ -38,26 +37,18 @@ class TrialCity(ListingExperiment):
                     break
         return visible
 
+    def _posted_opening_rent(self, unit, target, floor, ceiling, audit):
+        if self.focal == (self.city.month, unit.id):
+            self.forecast_at_origin = self.appraisal.forecast(unit)
+            if self.trial_price is not None:
+                if not floor <= self.trial_price <= ceiling:
+                    raise ValueError("Experimental ask is outside executable bounds")
+                return self.trial_price
+        return super()._posted_opening_rent(unit, target, floor, ceiling, audit)
+
     def _price_vacancies(self, snapshot):
-        target = self.focal
-        if target is None or self.city.month != target[0]:
-            return Simulation._price_vacancies(self, snapshot)
-        uid = target[1]
-        unit = self.city.apartments[uid]
-        f = self.appraisal.forecast(unit)
-        normal = self.appraisal.opening
-        # Change the first posted price itself. A second posting would leak an
-        # unobserved lower price into the trailing minimum used next month.
-        def quoted(apartment, *, rent=None, age=0):
-            if apartment.id == uid and rent is None:
-                if self.trial_price is not None:
-                    rent = self.trial_price
-                    if not f.floor <= rent <= f.quote_ceiling:
-                        raise ValueError("Experimental ask is outside executable bounds")
-                self.forecast_at_origin = f
-            return normal(apartment, rent=rent, age=age)
-        with patch.object(self.appraisal, "opening", quoted):
-            Simulation._price_vacancies(self, snapshot)
+        # The trial sets the actual ask at posting, before any public price is recorded.
+        return Simulation._price_vacancies(self, snapshot)
 
 
 def observe_round(sim, folder):

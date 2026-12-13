@@ -10,6 +10,7 @@ from common import ROOT, config, Simulation
 from scripts.generate_data import generate, make_parser
 from rental_abm.config import load_config, load_saved_config
 from rental_abm.initialization import load_city
+from rental_abm.initial_rents import initial_rent_targets
 from rental_abm.market import market_snapshot
 
 
@@ -18,19 +19,45 @@ class MaintenanceMultipleInitializationTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             root=Path(temporary)
             cities=[]
-            for mode in ('maintenance_multiple','reference'):
+            for mode in ('maintenance_multiple','reference','condition_premium'):
                 args=make_parser().parse_args(['--output-dir',str(root/mode),'--apartments','20','--tenants','10',
                                               '--initial-rent-mode',mode])
                 with contextlib.redirect_stdout(io.StringIO()):generate(args)
                 with (root/mode/'apartments.csv').open() as f:rows=list(csv.DictReader(f))
                 cities.append(rows)
-            for multiple,reference in zip(*cities):
+            for multiple,reference,condition in zip(*cities, strict=True):
                 self.assertEqual(float(multiple['maintenance_base_cost']),200)
-                self.assertAlmostEqual(float(multiple['operating_cost']),450)
+                quality = float(multiple['quality'])
+                expected = 495. if quality == 3. else 450. - max(0., quality-4.) * 50./6.
+                self.assertAlmostEqual(float(multiple['operating_cost']),expected)
                 self.assertAlmostEqual(float(multiple['last_rent']),2*float(multiple['operating_cost']))
-                self.assertEqual({k:v for k,v in multiple.items() if k!='last_rent'},
-                                 {k:v for k,v in reference.items() if k!='last_rent'})
-            self.assertEqual((root/'maintenance_multiple/tenants.csv').read_bytes(),(root/'reference/tenants.csv').read_bytes())
+                for unit in (reference, condition):
+                    self.assertEqual({k:v for k,v in multiple.items() if k!='last_rent'},
+                                     {k:v for k,v in unit.items() if k!='last_rent'})
+            for mode in ('condition_premium','maintenance_multiple'):
+                self.assertEqual((root/mode/'tenants.csv').read_bytes(),(root/'reference/tenants.csv').read_bytes())
+
+    def test_condition_target_spread_center_and_floor(self):
+        def targets(stock, premium):
+            return initial_rent_targets(stock, mode="condition_premium", multiplier=2., condition_premium=premium)
+
+        stock = [(3., 495.), (5., 400.), (7., 425.)]
+        self.assertEqual(targets(stock, 50.), [780., 880., 980.])
+        self.assertEqual(targets(stock, 0.), [880.] * 3)
+        self.assertEqual(targets(stock, 75.), [730., 880., 1030.])
+        self.assertEqual(targets([(1., 1000.), (9., 400.)], 200.), [1000., 2200.])
+        self.assertEqual(targets([], 50.), [])
+        self.assertEqual(targets([(5.7, 345.)], 50.), [690.])
+
+    def test_assigned_contracts_keep_their_supplied_rents(self):
+        cfg = config()
+        with (Path(cfg.run.data_dir)/"apartments.csv").open() as stream:
+            contracts = {row["id"]: float(row["last_rent"]) for row in csv.DictReader(stream)}
+        city = load_city(replace(cfg, run=replace(cfg.run, initial_rent_maintenance_multiplier=2.,
+                                                   initial_rent_condition_premium=150.)))
+        self.assertTrue(city.leases)
+        for unit_id, lease in city.leases.items():
+            self.assertEqual(lease.rent, contracts[unit_id])
 
     def test_matching_uses_multiple_and_stops_once_housed_then_replays(self):
         with TemporaryDirectory() as temporary:
@@ -76,14 +103,33 @@ class MaintenanceMultipleInitializationTests(unittest.TestCase):
             self.assertEqual(sum(l.cash for l in s.city.landlords.values()),0)
             self.assertTrue(any(e['event']=='initial_listing_discount' for e in s.city.initialization_events))
 
-    def test_standard_config_has_new_initialization_and_validates_multiplier(self):
+    def test_config_and_archive_select_the_opening_rule(self):
         cfg=load_config(ROOT/'configs/city_1000_units_600_households_360_months.toml')
         self.assertEqual(cfg.run.initial_rent_maintenance_multiplier,2)
+        self.assertEqual(cfg.run.initial_rent_mode,"condition_premium")
+        self.assertEqual(cfg.run.initial_rent_condition_premium,50.)
         self.assertFalse(cfg.run.initial_price_discovery)
-        city=load_city(cfg)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"config_resolved.json"
+            settings = cfg.as_dict()
+            settings["run"]["initial_rent_condition_premium"] = 75.
+            path.write_text(json.dumps(settings))
+            saved = load_saved_config(folder)
+            self.assertEqual((saved.run.initial_rent_mode, saved.run.initial_rent_condition_premium), ("condition_premium", 75.))
+            for key in ("initial_rent_mode", "initial_rent_condition_premium"):
+                del settings["run"][key]
+            path.write_text(json.dumps(settings))
+            old_run = load_saved_config(folder).run
+        self.assertEqual(old_run.initial_rent_mode, "maintenance_multiple")
+        city=load_city(replace(cfg, run=replace(old_run, data_dir=cfg.run.data_dir)))
         self.assertEqual(len(city.tenants),600)
         for a in city.apartments.values():
             self.assertEqual(a.maintenance_base_cost,200)
             self.assertAlmostEqual(a.last_rent,2*a.operating_cost)
         for bad in (0,.99,float('nan'),float('inf')):
             with self.assertRaises(ValueError):replace(cfg,run=replace(cfg.run,initial_rent_maintenance_multiplier=bad)).validate()
+        for bad in (-1, float('nan'), float('inf'), True, '50'):
+            with self.assertRaisesRegex(ValueError,"initial_rent_condition_premium"):
+                replace(cfg,run=replace(cfg.run,initial_rent_condition_premium=bad)).validate()
+        with self.assertRaisesRegex(ValueError,"initial_rent_mode"):
+            replace(cfg,run=replace(cfg.run,initial_rent_mode="unknown")).validate()

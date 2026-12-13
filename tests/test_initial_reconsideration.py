@@ -35,10 +35,12 @@ class InitialReconsiderationTests(unittest.TestCase):
         rounds=[e for e in after.city.initialization_events if e['event']=='initial_reconsideration_round']
         self.assertGreater(rounds[0]['moves'],0)
         self.assertEqual(rounds[-1]['moves'],0)
-        # All opening quotes in this input are twice the $450 middle-band fixed upkeep.
-        # Reconsideration can improve the quality match at identical rent.
-        self.assertEqual({l.rent for l in before.city.leases.values()}, {900.})
-        self.assertEqual({l.rent for l in after.city.leases.values()}, {900.})
+        # Reconsideration can change the occupant while preserving each unit's
+        # own opening rent, including the configured condition premium.
+        def unit_prices(city):
+            return {uid: city.leases[uid].rent if uid in city.leases else u.asking_rent
+                    for uid, u in city.apartments.items()}
+        self.assertEqual(unit_prices(before.city), unit_prices(after.city))
         self.assertEqual(len(after.city.initial_market_rents),540)
         # This repair must not silently alter tastes to eliminate migration.
         self.assertGreater(after.initialization_diagnostics()['suburbs_preferred_count'],0)

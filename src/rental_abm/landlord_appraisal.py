@@ -1,23 +1,32 @@
 """Apply one discounted operating account to the alternatives actually available to an owner."""
 import math
+from typing import NamedTuple
 
 from .landlord_market import MarketMonth, Observation
 from .landlord_calendar import ConditionOutlook, RenewalEvidence
 from .config import PERPETUAL_STABILIZATION
-from .landlord_profit import Costs, RentForecast, markdown_factor
+from .landlord_profit import Costs, RentForecast, annuity, markdown_factor
 from .listing_pressure import discounted_months
 from .listing_outcomes import ObservedRounds
-from .maintenance import cost_at_quality
+from .maintenance import cost_at_quality, expected_construction_tax
 from .opening_rent import opening_hold_months
+from .reserve import prepare_conversion_reserves
 from .vacancy_beliefs import VacancyBeliefs
 from .renovations import wear_clock_origin, worn_quality
 from .investment import Entry as Entry  # Preserve the public type and older checkpoint imports.
 from .investment import INVESTMENT_DECISIONS, INVESTMENT_VALUATIONS, investment_options
 
 
+class ConstructionCosts(NamedTuple):
+    operating: float
+    profit_hurdle: float
+    tax: float
+
+
 class LandlordAppraisal:
     def __init__(self, config, city, policy):
         self.city, self.policy = city, policy
+        prepare_conversion_reserves(city, config)
         self.pricing, self.economy = config.pricing, config.economy
         self.config = config
         self.market = None
@@ -32,10 +41,10 @@ class LandlordAppraisal:
         self.occupied_references = {}
 
     def begin_month(self, *, evidence_month=None):
-        self.market = MarketMonth.from_city(self.city, self.config, as_of=evidence_month)
+        self.market = MarketMonth.from_city(self.city, self.config, as_of=evidence_month, regulated=self.policy.regulated)
         self.expiries = RenewalEvidence(self.city,self.market.month,self.pricing,self.config.run.seed) if self.pricing.uses_tenancy_calendar else None
         self.outcome_evidence = None
-        if self.pricing.uses_listing_outcomes:
+        if self.pricing.uses_listing_outcomes and self.market.condition is None:
             self.outcome_evidence = ObservedRounds(self.city, self.market.month, self.pricing.listing_history_months,
                                                    self.config.run.seed, self.pricing.own_listing_memory_months)
         if self.pricing.vacancy_belief_rule != "fitted":
@@ -80,7 +89,7 @@ class LandlordAppraisal:
         owner = self.city.landlords[unit.owner_id]
         return self.market.evidence(owner.id, unit.neighborhood_id, owner.information_score, unit.id, quality, unit.last_rent)
 
-    def forecast(self, unit, quality=None, delay=0, *, rent_month=None, after_renovation=False):
+    def forecast(self, unit, quality=None, delay=0, *, rent_month=None, after_renovation=False, curve_batch=None):
         if self.decision_month != self.city.month:
             self.begin_month()
         q = unit.quality if quality is None else quality
@@ -94,14 +103,14 @@ class LandlordAppraisal:
             q = worn_quality(q,(age+start_offset)//interval-age//interval,self.economy)
         include_own = not after_renovation and q == unit.quality
         key = (unit.id,q,ceiling,start_offset,unit.operating_cost,unit.maintenance_rent_surcharge,
-               unit.last_rent,delay,lease.start_month if lease else None,include_own,after_renovation)
+               unit.last_rent,delay,lease.start_month if lease else None,include_own,after_renovation,unit.pre_renovation_ask)
         if key not in self.forecasts:
             owner, area = self.city.landlords[unit.owner_id],unit.neighborhood_id
             ev = self.evidence(unit, q)
             e = self.economy
             surcharge = unit.maintenance_rent_surcharge
             reassessed = self.market.assessment(owner.id,area,owner.information_score,unit.id,q,
-                                                e.maintenance_rent_share,surcharge)
+                                                e.tax_rate,surcharge)
             cost = cost_at_quality(unit,q,e)
             review = max(0,(self.city.last_maintenance_rent_review_month or 0)+e.maintenance_rent_review_months-self.city.month)
             growth = 1+e.monthly_inflation_rate
@@ -114,7 +123,7 @@ class LandlordAppraisal:
                     surcharge = self.forecast(unit).condition_periods(delay)[-1].assessment
                 else:
                     surcharge = self.market.assessment(owner.id,area,owner.information_score,unit.id,
-                                                       unit.quality,e.maintenance_rent_share,surcharge)
+                                                       unit.quality,e.tax_rate,surcharge)
                 review += math.ceil((delay-review)/e.maintenance_rent_review_months)*e.maintenance_rent_review_months
             fixed = cost-unit.maintenance_rent_surcharge
             fixed *= growth**start_offset
@@ -122,21 +131,24 @@ class LandlordAppraisal:
             costs = Costs(fixed,surcharge,reassessed,review,growth)
             regulated = self.policy.regulated(unit)
             outlook = (ConditionOutlook(unit,q,self,owner,costs,as_of=self.city.month+start_offset,
-                                        handover=delay if after_renovation else 0) if self.expiries else None)
+                                        handover=delay if after_renovation else 0, include_own=include_own) if self.expiries else None)
             future_cost = fixed*growth**delay+(reassessed if review <= delay else surcharge)
             floor = min(ceiling,future_cost*(1 if regulated else self.pricing.vacancy_floor_multiple))
             # The same law that constrains today's quote also governs future
             # successor rents. Older programmatic policies supplied only ceilings.
             survives_turnover = getattr(self.policy, "cap_survives_turnover",
                                         self.config.run.scenario in PERPETUAL_STABILIZATION)
+            rentable = unit.rentable_at(q)
             self.forecasts[key] = RentForecast(ev,q,regulated,self.pricing,e,ceiling,costs,floor,
-                                               perpetual=regulated and survives_turnover,
+                                               perpetual=regulated and survives_turnover, rentable=rentable,
                                                tenure=max(0,self.city.month-lease.start_month) if lease else 0,
                                                contract_cap=getattr(self.policy, "annual_cap", None),
                                                review_interval=self.policy.review_interval,
                                                outlook=outlook, retention=self.expiries.retention(owner,area,regulated) if self.expiries else None,
                                                vacancy_demand=(self.beliefs.demand(owner, unit, q, unit.last_rent)
-                                                               if self.beliefs else None))
+                                                               if rentable and self.beliefs else None))
+            if not rentable:
+                return self.forecasts[key]
             multiple = self.pricing.occupied_rent_cap_multiple
             if self.pricing.uses_listing_reference:
                 f = self.forecasts[key]
@@ -156,6 +168,17 @@ class LandlordAppraisal:
                     f.quote_ceiling = min(ceiling,multiple*mean)
             if self.outcome_evidence is not None:
                 self.outcome_evidence.configure(self.forecasts[key], unit, q, owner, include_own=include_own)
+            extra = None
+            if self.pricing.renovation_quote_rule == "compare_as_is":
+                f = self.forecasts[key]
+                if after_renovation:
+                    extra = self.forecast(unit).fresh_asking_rent
+                elif unit.pre_renovation_ask is not None and unit.on_market and lease is None and unit.last_listing_month is None:
+                    extra = unit.pre_renovation_ask
+                if extra is not None and self.market.condition is None:
+                    f.compare_pre_renovation_ask(extra)
+            if self.market.condition is not None:
+                self.market.condition.configure(self.forecasts[key], unit, q, owner, include_own, extra, curve_batch)
         return self.forecasts[key]
 
     def opening(self,unit,*,rent=None,age=0):
@@ -195,17 +218,24 @@ class LandlordAppraisal:
                 self.renewals[key] = f.renewal(old,cap,f.floor,target,offered=offer)
         return self.renewals[key]
 
+    def requires_conversion(self, unit):
+        return unit.requires_full_renovation or (self.economy.conversion_only_reserves
+                                                 and unit.id in self.city.reserve_apartments)
+
     def entry(self,unit):
         if self.decision_month != self.city.month:
             self.begin_month()
         if unit.id not in self.entries:
+            e = self.economy
+            values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](self, unit, notice=0)
+            if self.requires_conversion(unit):
+                self.entries[unit.id] = Entry(None, None, values.observed, feasible=False)
+                return self.entries[unit.id]
             f = self.forecast(unit)
             reserve = unit.is_reserve
             h = None if f.variable_horizon else self.pricing.opening_horizon_months
-            if reserve and unit.reservation_profit_share is None:
+            if reserve and e.reservation_share_for(unit) is None:
                 h = self.pricing.reserve_horizon_months
-            e = self.economy
-            values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](self, unit, notice=0)
             self.entries[unit.id] = INVESTMENT_DECISIONS[e.renovation_decision_rule].entry(values, h)
         return self.entries[unit.id]
 
@@ -217,20 +247,24 @@ class LandlordAppraisal:
         # rental cash flows are interchangeable: each project's hurdle, wear,
         # construction bill and available funds still belong to that unit.
         calendar = target.condition_periods(horizon) if self.pricing.uses_tenancy_calendar else None
-        key = (quality, horizon, delay, target.evidence, target.vacancy_demand, target.costs, calendar, target.retention,
+        key = (unit.owner_id, unit.neighborhood_id, quality, horizon, delay, target.evidence, target.vacancy_demand,
+               target.costs, calendar, target.retention,
                target.regulated, target.perpetual, target.ceiling, target.quote_ceiling, target.floor, target.opening_candidates)
         if key not in self.reserve_project_rents:
             self.reserve_project_rents[key] = target.opening(target.floor, horizon, delay=delay)
+            # The per-target operating value is now cached. Release its cap-by-month
+            # working arrays before valuing the rest of the annual reserve portfolio.
+            target._successor_calendars.clear()
         return self.reserve_project_rents[key]
 
-    @staticmethod
-    def required_profit(unit, rental, fixed_upkeep=None):
+    def required_profit(self, unit, rental, fixed_upkeep=None):
         """Required profit for each discounted month the unit is committed to renting."""
-        if unit.reservation_profit_share is None:
+        share = self.economy.reservation_share_for(unit)
+        if not share:
             return 0.
         fixed = unit.operating_cost-unit.maintenance_rent_surcharge if fixed_upkeep is None else fixed_upkeep
         months = rental.active if rental.indexed_active is None else rental.indexed_active
-        return unit.reservation_profit_share * fixed * months
+        return share * fixed * months
 
     def opening_hold(self, unit):
         if self.pricing.vacancy_markdown_rule in ("fixed", "milestones"):
@@ -278,25 +312,46 @@ class LandlordAppraisal:
         return investment_options(self, unit, notice, audit)
 
     def _construction_flows(self, unit, notice, duration):
-        """Discount upkeep and required profit at the existing quality until handover."""
+        """Discount construction bills separately from imputed outside-use profit."""
         e = self.economy
+        v = e.monthly_discount_factor
+        rule = e.renovation_operating_cost_rule
+        # The alternative-use hurdle is independent of whether the unit pays upkeep.
+        share = ((e.reservation_share_for(unit) or 0.) if e.renovation_decision_rule == "reservation_hurdle"
+                 and e.renovation_cost_rule == "fixed" else 0.)
+        tax = 0.
+        if rule == "tax_only" and e.tax_rate:
+            tax = expected_construction_tax(self.city, unit, e.tax_rate, notice) * v**notice * annuity(duration, v)
+        if rule != "full" and not share:
+            return ConstructionCosts(tax, 0., tax)
+
+        bill, basis = tax, 0.
         if self.pricing.uses_tenancy_calendar:
             f = self.forecast(unit)
             horizon = notice + duration
-            upkeep = f.calendar_costs(horizon,notice,duration,0.)[0]
-            # Foregone alternative-use value during construction, only for the archived hurdle rule.
-            basis = f.calendar_costs(horizon,notice,0,1.)[1]
-            return upkeep, (unit.reservation_profit_share or 0.)*basis
+            if rule == "full":
+                bill = f.calendar_costs(horizon,notice,duration,0.)[0]
+                periods = f.condition_periods(horizon)
+                for i, period in enumerate(periods):
+                    start = max(notice, period.start)
+                    end = periods[i+1].start if i+1 < len(periods) else horizon
+                    if end > start:
+                        tax += period.assessment * (annuity(end, v) - annuity(start, v))
+            if share:
+                basis = f.calendar_costs(horizon,notice,0,1.)[1]
+            return ConstructionCosts(bill, share*basis, tax)
         age = self.city.month - wear_clock_origin(unit)
-        upkeep = required = 0.
+        required = 0.
         for offset in range(notice, notice+duration):
             ticks = (age+offset)//e.degradation_interval_months-age//e.degradation_interval_months if e.degradation_enabled else 0
             quality = worn_quality(unit.quality,ticks,e)
             forecast = self.forecast(unit,quality)
             costs, v = forecast.costs, forecast.v
-            upkeep += v**offset * costs.pv(1,v,1,0.,offset)
-            required += (unit.reservation_profit_share or 0.)*costs.fixed*costs.monthly_growth**offset*v**(1+offset)
-        return upkeep, required
+            if rule == "full":
+                bill += v**offset * costs.pv(1,v,1,0.,offset)
+                tax += v**(1+offset) * (costs.surcharge if offset < costs.review_in else costs.reassessed)
+            required += share*costs.fixed*costs.monthly_growth**offset*v**(1+offset)
+        return ConstructionCosts(bill, required, tax)
 
     def buyout_alternatives(self,unit,renewal):
         h,e = self.economy.buyout_landlord_months,self.economy

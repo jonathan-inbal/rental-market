@@ -4,8 +4,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import t as student_t
+from .income_inversion import BUDGET_FIELDS, QUALITY_FIELDS, spending_for_utility
 from .social_preferences import composition_score
-from .decisions.utility import QualityCurve, centered_quality, quality_center, spending_weight
+from .decisions.utility import QualityCurve, centered_quality, spending_weight
 
 
 def common_suburban_price(path, prices, economy):
@@ -136,36 +137,19 @@ def paired_income_gain(outcomes, reference, *, after_month=None):
     observed = ~(left.hardship.astype(bool) | right.hardship.astype(bool))
     a = left[observed]
     goal = right.loc[observed,"u"].to_numpy()
-    k,b,d,time,ref,exp,sens,expense,r,y = a[["k","b","d","time","ref","exponent","sensitivity","expense","r","y"]].to_numpy(float).T
+    terms = tuple(a[list(BUDGET_FIELDS)].to_numpy(float).T)
+    y = a["y"].to_numpy(float)
+    expense, r = terms[-2:]
     if "quality_weight" in a:
-        q, intercept, lower_slope, upper_slope, knot, weight, softness = a[
-            ["quality", "center_intercept", "lower_slope", "upper_slope", "log_knot", "quality_weight", "quality_softness"]].to_numpy(float).T
-    def utility(c):
-        total = c + r + expense
-        value = k*np.log(c)+b*(total/ref)**exp+d-time*np.log1p(sens*total/ref)
-        if "quality_weight" in a:
-            value += weight * centered_quality(q, quality_center(intercept, lower_slope, upper_slope, knot, total/ref), softness)
-        return value
-    low = np.zeros(len(a))
-    high = np.maximum(1.,y-r-expense)
-    for _ in range(100):
-        short = utility(high) < goal
-        if not short.any():
-            break
-        high[short] *= 2
-    else:
-        raise ValueError("Could not bracket the income-equivalent comparison")
-    for _ in range(64):
-        mid = (low+high)/2
-        short = utility(mid)<goal
-        low,high = np.where(short,mid,low),np.where(short,high,mid)
+        terms += tuple(a[list(QUALITY_FIELDS)].to_numpy(float).T)
+    spending = spending_for_utility(terms, goal, np.maximum(1., y-r-expense))
     frame = pd.DataFrame(index=left.index)
     frame["valued_households"] = observed
     frame["policy_hardship_months"] = left.hardship
     frame["reference_hardship_months"] = right.hardship
     frame["unvalued_households"] = ~observed
     frame["realized_bundle_income_gain"] = np.nan
-    frame.loc[observed,"realized_bundle_income_gain"] = y-(r+expense+(low+high)/2)
+    frame.loc[observed,"realized_bundle_income_gain"] = y-(r+expense+spending)
     return frame.groupby(level="month").sum(min_count=1)
 
 

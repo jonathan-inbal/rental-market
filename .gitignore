@@ -4,6 +4,10 @@
 __pycache__/
 *.pyc
 *.egg-info/
+src/rental_abm/_calendar_accel*.so
+src/rental_abm/_calendar_accel*.pyd
+src/rental_abm/_pricing_accel*.so
+src/rental_abm/_pricing_accel*.pyd
 save/*
 !save/.gitkeep
 build/

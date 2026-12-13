@@ -86,7 +86,7 @@ class PopulationDynamicsTests(unittest.TestCase):
         self.assertEqual(t.buyout_income_streams, [])
         self.assertEqual(t.arrival_month, 100)
         self.assertEqual(t.age_at(100), template['head_age'])
-        self.assertEqual(t.age_at(112), template['head_age']+1)
+        self.assertEqual(t.age_at(112), template['head_age'])
         self.assertEqual(s.search_rng.bit_generator.state, search_state)
         self.assertEqual(s.order_rng.bit_generator.state, order_state)
 

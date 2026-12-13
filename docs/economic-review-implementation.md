@@ -1,9 +1,11 @@
 # Economic model changes in version 0.43
 
+This historical implementation report describes previous versions. Current city presets use fixed household ages, the offered lease term, the trailing-year citywide advertised-rent index and condition-based landlord pricing. [Current specification](mathematical_specification.tex)
+
 This report records version 0.43 and its subsequent historical amendments. Current rental quotes and direct entry with a reservation-profit share use a fixed 36 months including vacancy. The standard project horizons are 120 and 240 months. All policies review listings after 12 vacant months and withdraw if expected time to first payment exceeds six additional months. [Current implementation and validation](landlord-profit.md)
 
 
-The standard single-run, experimental comparison, and policy-sweep commands use the same model. The 900-, 1,000-, and 9,000-unit active city presets select the revised rules. Version 0.43 used 1,000 units, 600 opening households and 100 owners as its default. The current standard city has 900 opening rentals, 720 opening households and 90 owners. Both use zero inflation and 360 simulated months. Exact replication of a historical result uses the source and settings archived with that run. [Default city configuration](../configs/city_900_units_540_households_360_months.toml)
+The standard single-run, experimental comparison, and policy-sweep commands use the same model. The 900-, 1,000-, and 9,000-unit active city presets select the revised rules. Version 0.43 used 1,000 units, 600 opening households and 100 owners as its default. The current standard city has 900 opening rentals, 630 opening households and 90 owners. Both use zero inflation and 360 simulated months. Exact replication of a historical result uses the source and settings archived with that run. [Default city configuration](../configs/city_900_units_630_households_360_months.toml)
 
 ## What changed from version 0.42
 
@@ -40,7 +42,7 @@ A nonpositive spending balance makes the option infeasible. The quality center c
 
 ## Suburban rent
 
-The current standard uses the median actual rent across active market-priced leases. The calculation below documents the earlier `market_signings` option. [Current pricing rule](model.md#nonlinear-suburbscity-rent-ratio)
+An intermediate version used the median actual rent across active market-priced leases. The current preset uses the trailing-year mean of the latest advertised rents per vacancy spell. The calculation below documents the earlier `market_signings` option. [Current pricing rule](model.md#nonlinear-suburbscity-rent-ratio)
 
 For occupancy \(o\), count occupied apartments immediately before the shared search and divide by every physical apartment, including withdrawn and renovating units. Each eligible signing at rent \(R_j\) and quality \(q_j\) contributes \(R_j(5/q_j)^{0.5}\). The reference quality, exponent and observation window are configurable. The common market-matched opening seeds the index. Later windows include freely priced new leases and unregulated renewals, and exclude capped renewals, perpetual-capped signings, posted asks and the current month's search. Carry the previous index forward when the completed window has no eligible transactions. The carry-forward can still bind in a genuinely fully capped market.
 
@@ -67,7 +69,7 @@ The same owner sees a consistent sample for the neighborhood during a decision p
 
 Construction costs \(K\) equal 4, 10 or 20 times the last contract rent for upgrades of 1, 2 or 3 points. Construction lasts 2, 4 or 6 months. The actual unit must have completed its cooldown, and the owner must already have the cash. The no-project path uses the incumbent renewal quote or an achievable lease at current quality. A withdrawn unit that cannot re-enter under current evidence has a zero no-project path. For vacancies, expected re-letting delay is the mean observed completed wait for comparable quality, rounded half up, with a configurable one-month fallback. An occupied renewal has no initial vacancy delay.
 
-Let \(F^1_h,F^0_h\) be monthly net cash under the project and its no-project alternative, with \(h=0\) the decision month. Construction earns and spends zero operating cash. During re-letting the landlord pays upkeep without rent. During occupancy, net cash equals rent less quality-dependent fixed upkeep and the scheduled assessment. The current assessment stays in force until its next review. The forecast for a new assessment uses 15% of the mean visible standing local rents within one quality point, with the prior assessment carried forward without comparable leases. Actual assessments still use all qualifying standing contracts. A review during construction uses the pre-completion quality. The later completed quality takes effect at the first applicable review.
+Let \(F^1_h,F^0_h\) be monthly net cash under the project and its no-project alternative, with \(h=0\) the decision month. Construction earns and spends zero operating cash. During re-letting the landlord pays upkeep without rent. During occupancy, net cash equals rent less quality-dependent fixed upkeep and the scheduled assessment. The current assessment stays in force until its next review. In the archived experiment, the tax rate was 15% of the mean visible standing local rents within one quality point, with the prior assessment carried forward without comparable leases. New runs use the configured tax rate, which defaults to zero. Actual assessments still use all qualifying standing contracts. A review during construction uses the pre-completion quality. The later completed quality takes effect at the first applicable review.
 
 ```text
 r   = (1 + annual_discount_rate)^(1/12) − 1

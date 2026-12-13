@@ -1,9 +1,12 @@
+import json
 import unittest
 from collections import Counter
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from common import Simulation, config
-from rental_abm.config import DEFAULT_CONFIG_PATH, load_config
+from rental_abm.config import DEFAULT_CONFIG_PATH, load_config, load_saved_config
 from rental_abm.entities import Apartment, City, Lease, RentalRecord
 from rental_abm.initialization import load_city
 from rental_abm.maintenance import cost_at_quality, review_rent_surcharges
@@ -33,8 +36,36 @@ class PortfolioTests(unittest.TestCase):
 
 
 class RentMaintenanceTests(unittest.TestCase):
+    def test_standard_tax_is_zero_and_archives_keep_their_recorded_rate(self):
+        current = load_config(DEFAULT_CONFIG_PATH)
+        self.assertEqual(current.economy.tax_rate, 0.)
+        settings = current.as_dict()
+        self.assertNotIn("maintenance_rent_share", settings["economy"])
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config_resolved.json"
+            del settings["economy"]["tax_rate"]
+            settings["economy"]["maintenance_rent_share"] = .15
+            path.write_text(json.dumps(settings))
+            self.assertEqual(load_saved_config(tmp).economy.tax_rate, .15)
+            settings["economy"]["tax_rate"] = 0.
+            path.write_text(json.dumps(settings))
+            self.assertEqual(load_saved_config(tmp).economy.tax_rate, 0.)
+
+    def test_zero_rate_clears_existing_tax_before_forecasting_or_settlement(self):
+        positive = config(tax_rate=.15)
+        city = Simulation(positive).city
+        unit = city.apartments["A1"]
+        self.assertGreater(unit.maintenance_rent_surcharge, 0.)
+        fixed = unit.operating_cost - unit.maintenance_rent_surcharge
+        zero = replace(positive, economy=replace(positive.economy, tax_rate=0.))
+        Simulation(zero, city=city)
+        self.assertAlmostEqual(unit.operating_cost, fixed)
+        self.assertTrue(all(a.maintenance_rent_surcharge == 0. for a in city.physical_units()))
+        self.assertIsNone(review_rent_surcharges(city, zero.economy))
+        self.assertAlmostEqual(unit.operating_cost, fixed)
+
     def test_reviews_use_all_active_local_leases_in_an_inclusive_quality_band(self):
-        economy = config(maintenance_rent_share=.15, maintenance_rent_review_years=2).economy
+        economy = config(tax_rate=.15, maintenance_rent_review_years=2).economy
         units = {}
         leases = {}
         for name, neighborhood, quality, rent in (
@@ -66,7 +97,7 @@ class RentMaintenanceTests(unittest.TestCase):
         self.assertEqual(units["unmatched"].maintenance_rent_surcharge, 0)
 
     def test_surcharge_is_flat_during_inflation_and_quality_changes(self):
-        cfg = config(maintenance_rent_share=.15, maintenance_rent_review_years=1.5,
+        cfg = config(tax_rate=.15, maintenance_rent_review_years=1.5,
                      maintenance_cost_model="affine", inflation_rate=.03)
         simulation = Simulation(cfg)
         city = simulation.city

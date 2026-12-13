@@ -82,6 +82,11 @@ class WithdrawalTests(unittest.TestCase):
         self.assertEqual(m['vacancy_count'], 3)
         self.assertEqual(m['market_vacancy_count'], 0)
         self.assertEqual(m['market_vacancy_rate'], 0.)
+        self.assertEqual(sum(m['active_apartment_count_' + kind] for kind in ('stabilized', 'unregulated')), 3)
+        for kind in ('stabilized', 'unregulated'):
+            self.assertEqual(m['market_vacancy_count_' + kind], 0)
+            self.assertEqual(m['market_vacancy_rate_' + kind],
+                             0. if m['active_apartment_count_' + kind] else None)
         before = balance(s.city)
         s._settle()
         # Withdrawal removes both availability and the current maintenance charge.

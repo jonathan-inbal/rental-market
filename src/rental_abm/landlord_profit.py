@@ -10,6 +10,7 @@ from scipy.optimize import brentq, minimize_scalar
 from .opening_rent import exceeds_wait_limit, grid_multipliers
 from .tenancy_cash import SignedTenancy
 from .landlord_calendar import ConditionPeriod, RelettingTerms, retained_months, signed_income
+from .successor_spells import signed_spell_cash
 from .landlord_market import TENANCY_FEATURES
 
 
@@ -214,15 +215,24 @@ def fractional_value(at, months, wait):
 
 
 class RentForecast:
+    rentable = True  # Forecasts in older checkpoints were for rentable units.
+
     def __init__(self, evidence, quality, regulated, pricing, economy, ceiling, costs, floor=0., perpetual=False,
-                 tenure=0, *, contract_cap=None, review_interval=None, vacancy_demand=None, outlook=None, retention=None):
+                 tenure=0, *, contract_cap=None, review_interval=None, vacancy_demand=None, outlook=None, retention=None,
+                 rentable=None):
         self.vacancy_prior = self.vacancy_demand = vacancy_demand
         self.evidence = evidence
         self.pricing = pricing
         self.model = pricing.profit_model
         self.tenure=tenure
-        self.features = (evidence.tenancy_features(quality,regulated)+(0.,)*len(self.model.price_knots) if self.model.tenancy
-                         else evidence.features(quality,regulated))
+        # An uninhabitable unit still needs a cost calendar, but has no rental hazard or asking price.
+        if rentable is None:
+            rentable = quality > 0 and quality >= economy.rental_quality_floor
+        self.rentable = rentable
+        self.features = ()
+        if rentable:
+            self.features = (evidence.tenancy_features(quality,regulated)+(0.,)*len(self.model.price_knots) if self.model.tenancy
+                             else evidence.features(quality,regulated))
         self.rent_anchor = evidence.base if evidence.positive_reference else 0.
         self.regulated = regulated
         self.v = economy.monthly_discount_factor
@@ -239,15 +249,17 @@ class RentForecast:
             cap = economy.inflation_rate if economy.stabilized_cap_mode == "inflation" else economy.annual_cap
         self.flat_cap = cap == 0.
         self.contract_cap = cap
-        self.first_index = self.index(self.model.first)
-        self.later_index = self.index(self.model.later)
+        self.first_index = self.index(self.model.first) if rentable else -math.inf
+        self.later_index = self.index(self.model.later) if rentable else -math.inf
         self.opening_candidates = None
+        self.pre_renovation_ask = None
         self.observed_rounds = self.signed_comps = 0
         self.own_rounds = self.own_floor_failures = 0
         self.openings = {}
         self.departures = {}
         self._review_context = None
         self._review_decisions = {}
+        self._successor_calendars = {}
         self._cohorts = {}
         self.quote_ceiling = ceiling
         self.cap_reference = (None, 0, "disabled")
@@ -347,6 +359,26 @@ class RentForecast:
     def index(self, coefficients):
         return math.fsum(a*b for a,b in zip(self.features,coefficients))
 
+    @cached_property
+    def fresh_asking_rent(self):
+        """Today's feasible quote for a newly advertised unit at this quality."""
+        if not self.rentable or self.floor > self.quote_ceiling:
+            return None
+        menu = self.grid(self.floor, self.quote_ceiling)
+        if len(menu) == 1:
+            return float(menu[0])
+        return self.opening(self.floor).rent
+
+    def compare_pre_renovation_ask(self, ask):
+        """Extend the target menu after fitting demand, so both quotes face the same evidence."""
+        self.pre_renovation_ask = ask
+        if ask is None or self.floor > self.quote_ceiling:
+            return
+        candidate = min(self.quote_ceiling, max(self.floor, ask))
+        menu = self.grid(self.floor, self.quote_ceiling)
+        if candidate not in menu:
+            self.opening_candidates = (*menu, candidate)
+
     def grid(self, floor, ceiling):
         if self.opening_candidates is not None:
             return np.clip(self.opening_candidates, min(floor,ceiling), ceiling)
@@ -435,19 +467,27 @@ class RentForecast:
         pv = fixed_outside = 0.
         growth, v = self.costs.monthly_growth, self.v
         periods = self.condition_periods(horizon)
+        one_deadline = np.isscalar(deadline)
         for i, period in enumerate(periods):
             start = max(delay, period.start)-delay
             end = (periods[i+1].start if i+1 < len(periods) else horizon)-delay
             if end <= start:
                 continue
-            active = active_pv(end, v, deadline, unlet) - active_pv(start, v, deadline, unlet)
-            indexed = active if growth == 1 else (active_pv(end, v*growth, deadline, unlet) -
-                                                  active_pv(start, v*growth, deadline, unlet))*growth**(delay-1)
             total = annuity(end, v) - annuity(start, v)
-            total_indexed = (annuity(end, v*growth) - annuity(start, v*growth))*growth**(delay-1)
+            total_indexed = total if growth == 1 else (annuity(end, v*growth) - annuity(start, v*growth))*growth**(delay-1)
+            if one_deadline and end <= deadline:
+                # All paths still pay operating costs throughout this interval.
+                active, indexed = total, total_indexed
+            else:
+                active = active_pv(end, v, deadline, unlet) - active_pv(start, v, deadline, unlet)
+                indexed = active if growth == 1 else (active_pv(end, v*growth, deadline, unlet) -
+                                                      active_pv(start, v*growth, deadline, unlet))*growth**(delay-1)
             pv += period.fixed*indexed + period.assessment*active + self.withdrawn_cost*(total-active)
             fixed_outside += period.fixed*(total_indexed-indexed)
-        return v**delay*pv, v**delay*fixed_outside
+        pv, fixed_outside = v**delay*pv, v**delay*fixed_outside
+        if np.isscalar(pv) and isinstance(unlet, np.ndarray):
+            return np.full(unlet.shape, pv), np.full(unlet.shape, fixed_outside)
+        return pv, fixed_outside
 
     def _tenancy_cash(self, rents, horizon, delay, age, occupied, hold):
         n = max(0,horizon-delay)
@@ -477,20 +517,43 @@ class RentForecast:
                 offers[-1] = offer
             else:
                 offers.append(offer)
-        receipts = signed_income(mass, prices, n, self.term, self.retention, self.v, reserved, self.perpetual, offers)
-        expenses, _ = self.calendar_costs(horizon, delay, deadline, unlet)
+        expenses, outside_fixed = self.calendar_costs(horizon, delay, deadline, unlet)
         active = active_pv(n, self.v, deadline, unlet)
         growth = self.costs.monthly_growth
         indexed = active if growth == 1 else active_pv(n,self.v*growth,deadline,unlet)*growth**(delay-1)
         factor = self.v**delay
+        if self.pricing.successor_vacancy_rule == "listing_calendar":
+            indexed_month = growth ** np.arange(delay, horizon, dtype=float)
+            bills = np.empty((n, 4))
+            periods = self.condition_periods(horizon)
+            for i, period in enumerate(periods):
+                lo = max(0, period.start-delay)
+                hi = max(0, periods[i+1].start-delay) if i+1 < len(periods) else n
+                fixed = period.fixed*indexed_month[lo:hi]
+                bills[lo:hi, 0] = 1.
+                bills[lo:hi, 1] = indexed_month[lo:hi]
+                bills[lo:hi, 2] = fixed
+                bills[lo:hi, 3] = fixed + period.assessment - self.withdrawn_cost
+            cache = self._successor_calendars.setdefault((horizon, delay), {})
+            receipts, closed, indexed_closed, fixed_closed, saved = signed_spell_cash(
+                mass, prices, n, self.term, self.retention, self.v, reserved, self.perpetual, offers,
+                self.pricing, bills, cache)
+            expenses = expenses - factor*saved
+            outside_fixed = outside_fixed + factor*fixed_closed
+            active = active - closed
+            indexed = indexed - indexed_closed
+        else:
+            receipts = signed_income(mass, prices, n, self.term, self.retention, self.v, reserved, self.perpetual, offers)
         return (factor*receipts, np.broadcast_to(expenses,rents.shape), factor*active, wait, first, later, unlet,
-                factor*indexed), deadline
+                factor*indexed), deadline, outside_fixed
 
     def cash(self,rents,horizon,*,delay=0,age=0,occupied=False,hold=None,pricing_window=False):
         return self._cash_with_deadline(rents,horizon,delay=delay,age=age,occupied=occupied,
                                         hold=hold,pricing_window=pricing_window)[0]
 
     def _cash_with_deadline(self,rents,horizon,*,delay,age,occupied,hold,pricing_window):
+        if not self.rentable:
+            raise ValueError("A rental forecast requires a habitable target condition")
         if self.pricing.uses_tenancy_calendar:
             return self._tenancy_cash(rents,horizon,delay,age,occupied,hold)
         flows, deadline = self._legacy_cash(rents,horizon,delay=delay,age=age,occupied=occupied,hold=hold,
@@ -499,7 +562,7 @@ class RentForecast:
             n = max(0,horizon-delay)
             carry = self.v**delay * self.withdrawn_cost * (annuity(n,self.v)-active_pv(n,self.v,deadline,flows[6]))
             flows = (flows[0], flows[1]+carry, *flows[2:])
-        return flows, deadline
+        return flows, deadline, None
 
     def _legacy_cash(self,rents,horizon,*,delay,age,occupied,hold,pricing_window):
         n = max(0,horizon-delay)
@@ -548,17 +611,21 @@ class RentForecast:
         growth = self.costs.monthly_growth
         return unlet*(prorated_annuity(horizon,self.v*growth)-annuity(delay+deadline,self.v*growth))/growth
 
-    def lease_outcomes(self,value,age=0):
+    def lease_outcomes(self,value,age=0, *, unpaid_window=None):
         if self.quote_ceiling < self.floor:
-            return 1.,None,None
+            return (1.,None,None) if unpaid_window is None else (1.,None,None,float(unpaid_window))
         n = self.wait_limit
         path,_,_ = self.path(np.array([value.rent]),n,age,None)
         mass = path.mass[:,0]
         chance = mass.sum()
-        if chance == 0:
-            return 1.,None,None
-        return (float(path.unlet[0]),float(mass@path.prices[:,0]/chance),
-                float(mass@np.arange(len(mass))/chance))
+        result = ((float(path.unlet[0]),float(mass@path.prices[:,0]/chance),
+                   float(mass@np.arange(len(mass))/chance)) if chance else (1.,None,None))
+        if unpaid_window is None:
+            return result
+        reserved = self.vacancy_demand.reserved_share if self.vacancy_demand else 0.
+        m = min(unpaid_window, len(mass))
+        unpaid = unpaid_window - mass[:m] @ (unpaid_window-np.arange(m)-reserved)
+        return (*result, float(unpaid))
 
     def evaluate(self,rents,horizon,*,delay=0,age=0,occupied=False,hold=None,pricing_window=False):
         rents = np.atleast_1d(rents)
@@ -581,13 +648,17 @@ class RentForecast:
             return Value(0.,0.,expenses,factor*active,
                          float(min(deadline,self.wait_limit)),0.,0.,1.,factor*indexed,
                          withdrawn_months_pv=self.withdrawn_exposure(horizon,delay,deadline,1.),withdrawn_fixed_pv=outside_fixed)
-        flows, deadline = self._cash_with_deadline(rents,horizon,delay=delay,age=age,occupied=occupied,
-                                                   hold=hold,pricing_window=pricing_window)
+        flows, deadline, outside_fixed = self._cash_with_deadline(rents,horizon,delay=delay,age=age,occupied=occupied,
+                                                                 hold=hold,pricing_window=pricing_window)
         i = int(np.argmax(flows[0]-flows[1]))
         end = deadline[i] if isinstance(deadline,np.ndarray) else deadline
         outside = self.withdrawn_exposure(horizon,delay,end,flows[6][i])
-        outside_fixed = (self.calendar_costs(horizon,delay,end,flows[6][i])[1] if outside and self.pricing.uses_tenancy_calendar
-                         else 0. if self.pricing.uses_tenancy_calendar else None)
+        if self.pricing.successor_vacancy_rule == "listing_calendar":
+            growth = self.costs.monthly_growth
+            full = self.v**delay * annuity(max(0,horizon-delay), self.v*growth) * growth**(delay-1)
+            outside = max(0., full - flows[7][i])
+        if outside_fixed is not None:
+            outside_fixed = float(outside_fixed[i]) if outside else 0.
         return Value(float(rents[i]),*(float(x[i]) for x in flows),withdrawn_months_pv=float(outside),withdrawn_fixed_pv=outside_fixed)
 
     def planned_opening(self, floor, rent, delay, age, hold):
@@ -640,6 +711,8 @@ class RentForecast:
         return fractional_value(at,float(horizons[i]),float(waits[i]))
 
     def opening(self,floor,horizon=None,*,rent=None,delay=0,age=0,hold=None):
+        if not self.rentable:
+            raise ValueError("A rental forecast requires a habitable target condition")
         if self.variable_horizon and (rent is None or horizon is None):
             key = floor, rent, delay, age, hold
             if key not in self.openings:
@@ -652,15 +725,22 @@ class RentForecast:
             horizon = self.pricing.opening_horizon_months+delay
         parity = self.pricing.renewal_pricing_rule == "vacancy_parity"
         if rent is None:
+            quote_horizon = self.pricing.opening_horizon_months+delay
             selection = floor,delay,age,hold
-            if selection not in self.openings:
+            chosen = self.openings.get(selection)
+            if chosen is None:
                 grid = self.grid(floor,self.quote_ceiling)
-                self.openings[selection] = self.evaluate(grid,self.pricing.opening_horizon_months+delay,
-                                                        age=age,delay=delay,hold=hold,pricing_window=parity)
-            chosen = self.openings[selection]
-            if horizon == self.pricing.opening_horizon_months+delay:
-                return chosen
-            rent = chosen.rent
+                if len(grid) == 1 and horizon != quote_horizon:
+                    # A single candidate already determines the opening ask. The
+                    # investment still needs its full, vacancy-adjusted cash flow.
+                    rent = float(grid[0])
+                else:
+                    chosen = self.evaluate(grid,quote_horizon,age=age,delay=delay,hold=hold,pricing_window=parity)
+                    self.openings[selection] = chosen
+            if chosen is not None:
+                if horizon == quote_horizon:
+                    return chosen
+                rent = chosen.rent
         if self.pricing.occupied_rent_cap_multiple is not None:
             rent = min(rent,self.quote_ceiling)
         return self.evaluate(rent,horizon,delay=delay,age=age,hold=hold,
@@ -790,6 +870,8 @@ class RentForecast:
             if self.pricing.quote_reference_rule == "listing_price_buckets":
                 details.update(listing_price_bucket=ref.bucket_position if ref else None,
                                listing_history_months=self.pricing.listing_history_months)
+            if self.pricing.quote_reference_rule == "condition_buckets":
+                details.update(getattr(self, "condition_audit", {}))
             return details
         return dict(occupied_reference_rent=rent, occupied_comparable_count=count, occupied_reference_source=source)
 

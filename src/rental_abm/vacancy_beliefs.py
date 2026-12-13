@@ -41,6 +41,12 @@ class ComparableRents:
         return None
 
 
+def vacancy_probability(ask, anchor, vacancy_gap, weights):
+    """The same logistic prior for one owner or an array of independent owners."""
+    a, b, c = weights
+    return expit(a - b*np.log(np.maximum(.01, ask)/anchor) - c*vacancy_gap)
+
+
 @dataclass(frozen=True)
 class VacancyDemand:
     anchor: float
@@ -49,8 +55,7 @@ class VacancyDemand:
     reserved_share: float = 0.
 
     def probability(self, ask):
-        a, b, c = self.weights
-        return expit(a - b*np.log(np.maximum(.01, ask)/self.anchor) - c*self.vacancy_gap)
+        return vacancy_probability(ask, self.anchor, self.vacancy_gap, self.weights)
 
 
 class VacancyBeliefs:
@@ -71,6 +76,10 @@ class VacancyBeliefs:
         area = unit.neighborhood_id
         key = owner.id, area
         score = 1. if owner.information_score is None else owner.information_score
+        if self.market.condition is not None:
+            ev = self.market.evidence(owner.id, area, score, unit.id, quality, fallback)
+            return VacancyDemand(ev.base, ev.vacancy_pressure-self.pricing.belief_reference_vacancy,
+                                 self.weights[owner.id], self.reserved_share.get(owner.id, 0.))
         if key not in self.contexts:
             signed = self.market.sample("signed", owner.id, area, score)
             rivals = self.market.sample("vacant", owner.id, area, score)
@@ -102,16 +111,17 @@ class VacancyBeliefs:
             ids, features = [], []
             score = 1. if owner.information_score is None else owner.information_score
             for area in sorted(neighborhoods[owner.id]):
-                own, peers = [], []
-                for u in by_area[area]:
-                    (own if u.owner_id == owner.id else peers).append(u)
-                count = sample_size(len(peers), score)
-                if 0 < count < len(peers):
-                    rng = information_rng(self.market.seed, "monitor-listings", self.city.month, owner.id, area)
-                    observed = [peers[i] for i in sorted(rng.choice(len(peers), count, replace=False))]
+                if self.market.condition is not None:
+                    observed = self.market.condition.observed_now(owner.id, area, score, by_area[area])
                 else:
-                    observed = peers if count else ()
-                for u in (*own, *observed):
+                    own = [u for u in by_area[area] if u.owner_id == owner.id]
+                    peers = [u for u in by_area[area] if u.owner_id != owner.id]
+                    count = sample_size(len(peers), score)
+                    if 0 < count < len(peers):
+                        rng = information_rng(self.market.seed, "monitor-listings", self.city.month, owner.id, area)
+                        peers = [peers[i] for i in sorted(rng.choice(len(peers), count, replace=False))]
+                    observed = own + (peers if count else [])
+                for u in observed:
                     demand = self.demand(owner, u, u.quality, u.last_rent if u.owner_id == owner.id else None)
                     if demand is not None:
                         ids.append(u.id)

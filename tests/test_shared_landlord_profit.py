@@ -28,8 +28,14 @@ from rental_abm.simulation import Simulation
 from rental_abm.transactions import Transactions, TransactionError
 
 
-def fixture(policy="free_market", month=25, *, historical=False, previous_listing_rule=False, occupied_cap=False, live_comparables=False):
+def fixture(policy="free_market", month=25, *, historical=False, previous_listing_rule=False, occupied_cap=False, live_comparables=False, tax_rate=None):
     cfg = load_config(DEFAULT_CONFIG_PATH)
+    # These fixed decisions exercise the price-rank reference and its alternatives;
+    # condition-based pricing has a separate fixture with an observed opening basis.
+    cfg = replace(cfg, pricing=replace(cfg.pricing, quote_reference_rule="listing_price_buckets",
+                                       opening_decision_rule="reference", successor_vacancy_rule="constant_quote"))
+    if tax_rate is not None:
+        cfg = replace(cfg, economy=replace(cfg.economy, tax_rate=tax_rate))
     if live_comparables:
         cfg = replace(cfg, pricing=replace(cfg.pricing, quote_reference_rule="vacant_listings"))
     if historical or previous_listing_rule or occupied_cap:
@@ -39,7 +45,7 @@ def fixture(policy="free_market", month=25, *, historical=False, previous_listin
                                            vacancy_markdown_rule="expected_wait", vacancy_discount_rate=.02))
     if historical:
         cfg = replace(cfg, economy=replace(cfg.economy, withdrawn_monthly_cost=0.),
-                      pricing=replace(cfg.pricing, cash_flow_rule="legacy", renewal_pricing_rule="acceptance_model", renewal_discount=0.,
+                      pricing=replace(cfg.pricing, cash_flow_rule="legacy", renewal_pricing_rule="acceptance_model", renewal_discount=0., opening_listing_error_rate=0.,
                                            vacancy_belief_rule="fitted", rental_horizon_rule="term_plus_vacancy",
                                            opening_horizon_months=12))
     cfg = replace(cfg,run=replace(cfg.run,scenario=policy))
@@ -66,6 +72,109 @@ def add_contract(sim, aid, area, quality, rent):
 
 
 class SharedLandlordTests(unittest.TestCase):
+    def test_month_zero_public_postings_use_only_original_stock_and_fixed_upkeep(self):
+        for shared_appraisal in (True, False):
+            with self.subTest(shared_appraisal=shared_appraisal):
+                sim, low = fixture(month=0)
+                if not shared_appraisal:
+                    sim.appraisal = None
+                low.quality, low.operating_cost = 3., 495.
+                middle = replace(low, id="mid", quality=4.5, operating_cost=450., maintenance_rent_surcharge=50.)
+                high = replace(low, id="high", quality=7., operating_cost=425.)
+                reserve = replace(low, id="reserve", quality=1., operating_cost=1000., reserve_stock=True, available_from=1)
+                sim.city.apartments.update({u.id: u for u in (middle, high, reserve)})
+                sim._price_vacancies({"N": 100.})
+                targets = {e["apartment_id"]: e["opening_quote_before_error"] for e in sim.events if e["event"] == "listing_priced"}
+                self.assertEqual(set(targets), {low.id, middle.id, high.id})
+                self.assertAlmostEqual(sum(targets.values())/3, 880.)
+                self.assertAlmostEqual(targets[high.id] - targets[low.id], 200.)
+                self.assertAlmostEqual(targets[middle.id] - targets[low.id], 75.)
+                for unit in (low, middle, high):
+                    target = targets[unit.id]
+                    self.assertLessEqual(abs(unit.asking_rent - target), .05 * target)
+                    self.assertEqual(sim.city.posted_rents[0][unit.id].rent, unit.asking_rent)
+
+    def test_opening_draw_is_per_spell_including_month_zero_and_respects_price_limits(self):
+        sim, unit = fixture(month=0)
+        peer = replace(unit, id="another")
+        sim.city.apartments[peer.id] = peer
+        sim._price_with_appraisal([unit, peer])
+        target = 2 * unit.operating_cost
+        opening = unit.asking_rent
+        self.assertTrue(.95 * target < opening < 1.05 * target)
+        self.assertNotEqual(opening, peer.asking_rent)
+        self.assertEqual(sim.city.posted_rents[0][unit.id].rent, opening)
+        repeated, same = fixture(month=0)
+        other = replace(same, id=peer.id)
+        repeated.city.apartments[other.id] = other
+        repeated._price_with_appraisal([other, same])
+        self.assertEqual((opening, peer.asking_rent), (same.asking_rent, other.asking_rent))
+
+        # One uniform percentile within the feasible interval, even at a floor or cap.
+        position = (opening - .95 * target) / (.10 * target)
+        for low, high in ((target, 1.05 * target), (.95 * target, target), (target, target)):
+            price = sim._posted_opening_rent(unit, target, low, high, {})
+            self.assertAlmostEqual(price, low + position * (high - low))
+        sim.city.month = 8
+        self.assertEqual(sim._posted_opening_rent(unit, target, 0., math.inf, {}), opening)
+        unit.listing_start_month = None  # A genuine relisting starts a new spell.
+        self.assertNotEqual(sim._posted_opening_rent(unit, target, 0., math.inf, {}), opening)
+
+    def test_standard_markdowns_use_the_randomized_public_price(self):
+        sim, unit = fixture(month=25)
+        sim._price_with_appraisal([unit])
+        opening = unit.asking_rent
+        self.assertNotEqual(opening, sim.events[-1]["opening_quote_before_error"])
+        for month, factor in ((25, 1.), (26, 1.), (31, .90)):
+            sim.city.month = month
+            sim._price_with_appraisal([unit])
+            self.assertAlmostEqual(unit.asking_rent, opening * factor)
+            self.assertNotIn("opening_quote_before_error", sim.events[-1])
+
+    def test_opening_error_configuration_and_archive_compatibility(self):
+        cfg = load_config(DEFAULT_CONFIG_PATH)
+        self.assertEqual(cfg.pricing.opening_listing_error_rate, .05)
+        for invalid in (-.01, 1.01, math.inf, math.nan, True, "0.05"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "opening_listing_error_rate"):
+                replace(cfg, pricing=replace(cfg.pricing, opening_listing_error_rate=invalid)).validate()
+        with tempfile.TemporaryDirectory() as folder:
+            settings = cfg.as_dict()
+            path = Path(folder) / "config_resolved.json"
+            for rate in (.05, .02, 0., None):
+                if rate is None:
+                    del settings["pricing"]["opening_listing_error_rate"]
+                else:
+                    settings["pricing"]["opening_listing_error_rate"] = rate
+                path.write_text(json.dumps(settings))
+                self.assertEqual(load_saved_config(folder).pricing.opening_listing_error_rate, rate or 0.)
+
+    def test_investment_uses_the_only_ask_or_the_short_window_winner(self):
+        for candidates in ((1400.,), (1200., 1400., 1900.)):
+            sim, unit = fixture()
+            forecast = sim.appraisal.forecast(unit)
+            forecast.opening_candidates = candidates
+            grid = forecast.grid(forecast.floor, forecast.quote_ceiling)
+            chosen = forecast.evaluate(grid,36,pricing_window=True)
+            expected = forecast.evaluate(chosen.rent,120)
+            with patch.object(forecast,"evaluate",wraps=forecast.evaluate) as evaluate:
+                self.assertEqual(forecast.opening(forecast.floor,120),expected)
+                horizons = [call.args[1] for call in evaluate.call_args_list]
+                self.assertEqual(horizons,[120] if len(candidates)==1 else [36,120])
+
+    def test_shared_assessment_respects_subject_and_unit_specific_fallback(self):
+        contracts = {"N": [Observation("a",4.,1000.), Observation("b",6.,2000.)]}
+        market = MarketMonth(1,42,{},{},{},contracts=contracts)
+        def assessment(unit, quality, share=.15, fallback=20., score=1.):
+            return market.assessment("owner","N",score,unit,quality,share,fallback)
+        self.assertEqual(assessment("reserve1",5.),225.)
+        self.assertEqual(assessment("reserve2",5.,share=.2),300.)
+        self.assertEqual(assessment("a",5.),300.)
+        self.assertEqual(assessment("b",5.),150.)
+        self.assertEqual(assessment("reserve1",1.,fallback=77.),77.)
+        self.assertEqual(assessment("reserve2",1.,fallback=88.),88.)
+        self.assertEqual(assessment("reserve2",5.,score=0.),20.)
+        self.assertEqual(assessment("reserve2",1.,share=0.),0.)
+
     def test_fractional_bucket_boundaries_and_sparse_ties(self):
         rows = [Observation(str(i), 5., x) for i, x in enumerate([1000., 1300., 2500.])]
         np.testing.assert_allclose(price_bucket_means(rows, 2), [1100., 2100.])
@@ -104,7 +213,7 @@ class SharedLandlordTests(unittest.TestCase):
             else:
                 self.assertIsNone(ref)
 
-    def test_quality_selects_an_ordered_price_bucket_and_its_mean_is_the_opening_ask(self):
+    def test_quality_selects_an_ordered_price_bucket_and_its_mean_sets_the_opening_target(self):
         sim, unit = fixture(month=25)
         unit.operating_cost = 100.  # Exercise the price ladder above the floor at every quality.
         city, app = sim.city, sim.appraisal
@@ -133,7 +242,13 @@ class SharedLandlordTests(unittest.TestCase):
         self.assertEqual(row["listing_price_bucket"], 5.)
         self.assertEqual(row["opening_quote_rule"], "listing_price_buckets")
         self.assertFalse(row["optimized_opening"])
-        self.assertEqual(row["asking_rent"], f.opening(f.floor).rent)
+        target = f.opening(f.floor).rent
+        self.assertEqual(row["opening_quote_before_error"], target)
+        self.assertTrue(.95 * target < row["asking_rent"] < 1.05 * target)
+        self.assertEqual(row["opening_quote"], unit.asking_rent)
+        posted = app.opening(unit, rent=unit.asking_rent)
+        self.assertEqual(row["opening_expected_wait"], posted.wait)
+        self.assertEqual(row["opening_net_income_pv"], posted.net)
 
     def test_forecast_and_posted_milestones_agree_after_skipped_months_and_at_floor(self):
         sim, unit = fixture(month=20)
@@ -410,7 +525,8 @@ class SharedLandlordTests(unittest.TestCase):
         self.assertEqual(unit.available_from,city.month+1)
         city.month+=1
         sim._price_vacancies({})
-        self.assertEqual(unit.asking_rent,sim.appraisal.opening(unit).rent)
+        opening_event = next(e for e in sim.events if e["event"] == "listing_priced" and e["apartment_id"] == unit.id)
+        self.assertEqual(opening_event["opening_quote_before_error"], sim.appraisal.opening(unit).rent)
         self.assertNotIn(unit.asking_rent,(notice,quoted_alternative))
         self.assertLessEqual(unit.asking_rent,1.2*1200.)
         f=sim.appraisal.forecast(unit)
@@ -650,7 +766,8 @@ class SharedLandlordTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(asset.read_bytes()).hexdigest(),scores["model_sha256"])
         for path in (ROOT/"configs").glob("city*.toml"):
             c = load_config(path)
-            self.assertEqual(c.pricing.quote_reference_rule, "listing_price_buckets")
+            self.assertEqual((c.pricing.quote_reference_rule, c.pricing.opening_decision_rule,
+                              c.pricing.successor_vacancy_rule), ("condition_buckets", "condition_profit", "listing_calendar"))
             self.assertEqual((c.pricing.listing_history_months, c.pricing.listing_price_buckets), (12, 10))
             self.assertEqual(c.pricing.markdown_milestones, ((6, .10), (12, .05)))
             self.assertEqual(c.pricing.withdrawal_cooldown_months, (6, 18))
@@ -669,6 +786,8 @@ class SharedLandlordTests(unittest.TestCase):
                 self.assertEqual(asdict(load_saved_config(d).pricing),asdict(c.pricing))
                 archived=c.as_dict()
                 del archived["pricing"]["cash_flow_rule"]
+                del archived["pricing"]["successor_vacancy_rule"]
+                del archived["pricing"]["opening_decision_rule"]
                 del archived["economy"]["withdrawn_monthly_cost"]
                 archived["pricing"]["profit_model"]=asdict(ProfitModel())
                 del archived["pricing"]["profit_model"]["tenancy"]
@@ -846,8 +965,11 @@ class SharedLandlordTests(unittest.TestCase):
             with self.assertRaises(TransactionError):
                 sim.transactions.withdraw_apartment("A",1200.,"protected")
 
-    def test_reserve_opportunity_governs_entry_and_reentry_and_never_sets_the_ask(self):
+    def test_historical_rentable_reserve_opportunity_governs_entry_and_reentry(self):
         sim,u=fixture()
+        sim.config=replace(sim.config,economy=replace(sim.config.economy,reserve_initial_quality=None,
+                                                      reservation_profit_rule="opening_margin"))
+        sim.appraisal=LandlordAppraisal(sim.config,sim.city,sim.policy)
         u.reserve_value=1.
         sim.city.reserve_apartments[u.id]=sim.city.apartments.pop(u.id)
         sim.city.landlords["L"].apartment_ids.clear()
@@ -906,7 +1028,7 @@ class SharedLandlordTests(unittest.TestCase):
             self.assertEqual(project.valuation_months, 120)
             self.assertAlmostEqual(project.baseline_operating_pv, v*baseline.net)
             f = sim.appraisal.forecast(unit, unit.quality+project.gain, 1+project.duration)
-            self.assertAlmostEqual(project.project_operating_pv + project.construction_upkeep_pv,
+            self.assertAlmostEqual(project.project_operating_pv + project.construction_upkeep_pv + project.construction_tax_pv,
                                    f.opening(f.floor, 120, delay=1+project.duration).net)
             self.assertAlmostEqual(project.net_present_value,
                                    project.project_operating_pv - project.baseline_operating_pv - v*project.cost)

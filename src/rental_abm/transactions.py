@@ -5,6 +5,7 @@ from .decisions.valuation import annuity_payment
 from .decisions.utility import income_budget
 from .entities import Lease, RentalRecord, BuyoutIncomeStream, RenovationNotice
 from .information import information_rng
+from .maintenance import DEFAULT_RENOVATION_OPERATING_COST_RULE
 from .opening_rent import exceeds_wait_limit
 from .reserve import admit_reserve
 from .renovations import renovation_eligible_month
@@ -18,7 +19,9 @@ class Transactions:
     def __init__(self, city, policy, emit, monthly_discount_rate, payout_months, *,
                  withdrawal_rule="market_support", consumption=income_budget, vacancy_floor_months=6, vacancy_deadline_months=24,
                  renovation_tenancy="displace", renovation_notice_required=False, stabilized_withdrawal_rule="operating_loss",
-                 withdrawal_cooldown_months=(6, 18), withdrawal_max_wait_months=6., seed=0):
+                 withdrawal_cooldown_months=(6, 18), withdrawal_max_wait_months=6., seed=0,
+                 full_renovation_targets=(4, 10), renovation_operating_cost_rule=DEFAULT_RENOVATION_OPERATING_COST_RULE,
+                 check_lease_term=False):
         self.renovation_tenancy = renovation_tenancy
         self.renovation_notice_required = renovation_notice_required
         self.city, self.policy, self.emit = city, policy, emit
@@ -28,20 +31,38 @@ class Transactions:
         self.withdrawal_max_wait_months = withdrawal_max_wait_months
         self.withdrawal_cooldown_months = withdrawal_cooldown_months
         self.seed = seed
+        self.full_renovation_targets = full_renovation_targets
+        self.renovation_operating_cost_rule = renovation_operating_cost_rule
         self.vacancy_floor_months = vacancy_floor_months
         self.withdrawal_rule=withdrawal_rule
         self.stabilized_withdrawal_rule = stabilized_withdrawal_rule
         self.consumption = consumption
+        self.check_lease_term = check_lease_term
+
+    def affordable(self, tenant, rent, start, *, transfer=0., term=None):
+        """Check each known income boundary strictly inside the binding contract."""
+        if not math.isfinite(rent) or rent < 0:
+            return False
+        term = (self.policy.review_interval if term is None else term) if self.check_lease_term else 1
+        end = start + term
+        boundaries = {start}
+        changes = [tenant.retirement_month]
+        for stream in tenant.buyout_income_streams:
+            changes.extend((stream.start_month, stream.end_month))
+        if transfer:
+            changes.append(start+self.payout_months)
+        boundaries.update(t for t in changes if t is not None and start < t < end)
+        extra = annuity_payment(transfer, self.payout_months, self.monthly_discount_rate) if transfer else 0.
+        return all(self.consumption(tenant.income_at(t)+(extra if t < start+self.payout_months else 0.), rent)>0
+                   for t in boundaries)
 
     def _check_move(self, tenant_id, destination_id, rent, transfer=0,
-                    own_reservation=False, income_month=None):
+                    own_reservation=False, income_month=None, term=None):
         city = self.city
         if tenant_id not in city.tenants:
             raise TransactionError("tenant is not an active simulation agent")
         t = city.tenants[tenant_id]
-        added_income = annuity_payment(transfer, self.payout_months, self.monthly_discount_rate)
-        income = t.income_at(city.month if income_month is None else income_month)+added_income
-        if not math.isfinite(rent) or rent < 0 or self.consumption(income, rent) <= 0:
+        if not self.affordable(t, rent, city.month if income_month is None else income_month, transfer=transfer, term=term):
             raise TransactionError("destination rent must be nonnegative and leave a positive spending budget")
         if destination_id:
             if destination_id == t.apartment_id:
@@ -88,8 +109,13 @@ class Transactions:
         if destination_id:
             a = city.apartments[destination_id]
             wait = None if a.listing_start_month is None else city.month - a.listing_start_month
-            market_priced = (reason != "renovation_return" and math.isinf(
-                self.policy.maximum_legal_rent(a, city.month, new_lease=True)))
+            post = city.posted_rents.get(city.month, {}).get(a.id)
+            if post is None:
+                previous = city.posted_rents.get(city.month - 1, {}).get(a.id)
+                if previous and previous.matched and previous.agreed_rent == rent:
+                    post = previous
+            legal = self.policy.maximum_legal_rent(a, city.month, new_lease=True)
+            market_priced = reason != "renovation_return" and math.isinf(legal)
             a.opening_expected_wait = None
             a.floor_since_month = a.listing_start_month = a.last_listing_month = None
             review = city.month + initial_term if initial_term is not None else self.policy.next_review_after_turnover(a, city.month)
@@ -103,6 +129,19 @@ class Transactions:
             city.leases[a.id] = Lease(t.id, a.id, rent, city.month, review, market_priced=market_priced)
             record = RentalRecord(city.month, t.id, a.id, a.neighborhood_id, rent, a.quality,
                                   self.policy.regulated(a), wait, market_priced)
+            if reason == "renovation_return":
+                record.uncapped_agreement = False
+            elif post is not None:
+                record.agreement_month, record.agreement_quality = post.month, post.quality
+                record.listing_spell_start = post.listing_start_month
+                record.uncapped_agreement = not (post.cap_bound or (post.month == city.month and math.isclose(rent, legal)))
+                start = post.listing_start_month
+                if start is not None and start >= min(city.posted_rents):
+                    record.exposed_rounds = sum(
+                        previous.listing_start_month == start and (previous.matched is not None or month == post.month)
+                        for month, posts in city.posted_rents.items() if max(1, start) <= month <= post.month
+                        if (previous := posts.get(a.id)) is not None)
+            city.leases[a.id].uncapped_at_signing = record.uncapped_agreement
             if initial_term is None:
                 city.rental_history.append(record)
                 self.emit("lease_started", **asdict(record), reason=reason)
@@ -208,6 +247,7 @@ class Transactions:
         a.floor_since_month = a.listing_start_month = None
         a.withdrawn_market_estimate = pricing_market_estimate
         a.withdrawn = True
+        a.pre_renovation_ask = None
         a.withdrawn_month = city.month
         a.earliest_reentry_month = self.withdrawal_reentry_month(a)
         a.asking_rent = 0.0
@@ -227,26 +267,37 @@ class Transactions:
                           expected_operating_profit_pv=expected_receipts_pv-expected_expenses_pv) if not wait_review and (regulated or hurdle_test) else {}),
                   prospective_operating_profit=proposed_rent-a.operating_cost, reason=reason)
 
-    def announce_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None):
+    def _check_renovation_target(self, apartment, target):
+        if target is None:
+            if apartment.requires_full_renovation:
+                raise TransactionError("This apartment requires a full renovation")
+        else:
+            low, high = self.full_renovation_targets
+            if not (math.isfinite(target) and low <= target <= high and target == int(target)
+                    and target > apartment.quality and apartment.rentable_at(target)):
+                raise TransactionError("invalid full renovation target")
+
+    def announce_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, pre_renovation_ask=None):
         city = self.city
         a = city.apartments[apartment_id]
         lease = city.leases[apartment_id]
         start = city.month + 1
         owner = city.landlords[a.owner_id]
+        self._check_renovation_target(a, full_target)
         if (self.renovation_tenancy == "vacant_only" or lease.next_review_month != start
                 or lease.renewal_notice_month is not None or apartment_id in city.renovation_notices
                 or (full_target is None and start < renovation_eligible_month(a, cooldown)) or lease.tenant_id in city.committed_tenants()
-                or (full_target is not None and not (math.isfinite(full_target) and full_target > a.quality))
                 or not math.isfinite(cost) or not 0 <= cost <= owner.cash
                 or not math.isfinite(gain) or gain <= 0 or type(duration) is not int or duration < 1):
             raise TransactionError("invalid occupied renovation commitment")
         owner.cash -= cost
-        city.renovation_notices[apartment_id] = RenovationNotice(start, gain, duration, cost, full_target)
+        city.renovation_notices[apartment_id] = RenovationNotice(start, gain, duration, cost, full_target, pre_renovation_ask)
         self.emit("renovation_announced", apartment_id=a.id, landlord_id=owner.id, tenant_id=lease.tenant_id,
                   start_month=start, completion_month=start+duration, quality_gain=gain, escrow=cost,
                   cash_after=owner.cash)
 
-    def start_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, fixed_project=False):
+    def start_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, fixed_project=False,
+                         pre_renovation_ask=None):
         city = self.city
         dormant = apartment_id in city.reserve_apartments
         a = city.reserve_apartments[apartment_id] if dormant else city.apartments[apartment_id]
@@ -262,15 +313,18 @@ class Transactions:
         if a.id in city.leases and city.month < a.next_review_month:
             raise TransactionError("renovation cannot end an unexpired tenancy")
         eligible_from = renovation_eligible_month(a, cooldown)
-        if full_target is not None and (not fixed_project or not math.isfinite(full_target) or full_target <= a.quality):
+        self._check_renovation_target(a, full_target)
+        if full_target is not None and not fixed_project:
             raise TransactionError("invalid full renovation target")
         if full_target is None and city.month < eligible_from:
             raise TransactionError("renovation eligibility date has not been reached")
         notice = city.renovation_notices.get(apartment_id)
         if self.renovation_notice_required and a.id in city.leases and notice is None:
             raise TransactionError("occupied renovation requires a funded notice before expiry")
-        if notice is not None and notice != RenovationNotice(city.month, gain, duration, cost, full_target):
-            raise TransactionError("project differs from its funded renovation notice")
+        if notice is not None:
+            pre_renovation_ask = notice.pre_renovation_ask
+            if notice != RenovationNotice(city.month, gain, duration, cost, full_target, pre_renovation_ask):
+                raise TransactionError("project differs from its funded renovation notice")
         if not math.isfinite(cost) or cost < 0 or (notice is None and owner.cash < cost):
             raise TransactionError("insufficient saved cash for renovation")
         if not math.isfinite(gain) or gain <= 0 or not isinstance(duration, int) or duration < 1:
@@ -278,6 +332,8 @@ class Transactions:
         if any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
             raise TransactionError("pending commitments must be honored before renovation")
         # All validation precedes cash or lease mutation.
+        a.renovation_target = full_target
+        a.renovation_end_month = city.month + duration
         if dormant:
             admit_reserve(city, a, self.policy.review_interval)
             self.emit("reserve_activated", apartment_id=a.id, landlord_id=owner.id, neighborhood_id=a.neighborhood_id,
@@ -307,12 +363,12 @@ class Transactions:
             a.has_fixed_renovation_history = True
         if full_target is None:
             a.last_ordinary_renovation_month = city.month
-        a.renovation_target = full_target
-        a.construction_upkeep = fixed_project
+        # Old pickled transactions predate this setting and billed only fixed-price projects.
+        a.construction_cost_rule = getattr(self, "renovation_operating_cost_rule", "full" if fixed_project else "none")
         a.withdrawn_month = a.withdrawn_profit_pv = a.withdrawn_market_estimate = None
         a.earliest_reentry_month = None
         a.last_renovation_month = city.month
-        a.renovation_end_month = city.month+duration
+        a.pre_renovation_ask = pre_renovation_ask
         a.renovation_quality_gain = gain
         a.available_from = a.renovation_end_month
         a.asking_rent = 0.0
@@ -354,12 +410,14 @@ class Transactions:
         apartment = city.apartments[apartment_id]
         lease = city.leases[apartment_id]
         tenant = city.tenants[lease.tenant_id]
+        if apartment.requires_full_renovation:
+            raise TransactionError("A full renovation must finish before this apartment can be rented")
         ceiling = self.policy.maximum_legal_rent(apartment, city.month, new_lease=False)
         if (apartment_id in city.renovation_notices or
                 (lease.renewal_notice_month is not None and rent != lease.offered_renewal_rent)):
             raise TransactionError("renewal conflicts with the notice given to this tenant")
         if not (lease.next_review_month <= city.month and 0 <= rent <= ceiling
-                and math.isfinite(rent) and self.consumption(tenant.income_at(city.month), rent) > 0):
+                and self.affordable(tenant, rent, city.month)):
             raise TransactionError("renewal requires a due lease and a legal, affordable rent")
         old_rent = lease.rent
         tenant.notice_listings = None
@@ -383,7 +441,7 @@ class Transactions:
             raise TransactionError("initial lease term must be an integer from 1 through 12")
         if destination_id is None or tenant_id in self.city.committed_tenants():
             raise TransactionError("initial lease requires an available city apartment")
-        self._check_move(tenant_id, destination_id, rent)
+        self._check_move(tenant_id, destination_id, rent, term=term)
         self._apply_move(tenant_id, destination_id, rent, reason="initial_matching", initial_term=term)
 
     def reassign_initial_lease(self, tenant_id, destination_id, rent, *, reason="initial_price_discovery"):
@@ -393,10 +451,11 @@ class Transactions:
             raise TransactionError("initial reassignment requires an unsettled month-zero lease")
         source=t.apartment_id
         previous=city.leases[source]
-        self._check_move(tenant_id,destination_id,rent)
+        self._check_move(tenant_id,destination_id,rent,term=previous.next_review_month)
         self._apply_move(tenant_id,destination_id,rent,reason=reason,
                          immediate_source=True,initial_term=previous.next_review_month)
-        city.post_listing(city.apartments[source], previous.rent)
+        source_unit = city.apartments[source]
+        city.post_listing(source_unit, previous.rent, legal_ceiling=self.policy.maximum_legal_rent(source_unit,0,new_lease=True))
 
     def decline_initial_lease(self, tenant_id):
         """Release a tentative month-zero home before selecting another resident."""
@@ -408,7 +467,7 @@ class Transactions:
         if source is not None:
             lease=city.leases.pop(source)
             apartment=city.apartments[source]
-            city.post_listing(apartment, lease.rent)
+            city.post_listing(apartment, lease.rent, legal_ceiling=self.policy.maximum_legal_rent(apartment,0,new_lease=True))
             apartment.available_from=0
             self.emit("lease_ended",tenant_id=tenant_id,apartment_id=source,rent=lease.rent,reason="initial_city_choice_declined")
         tenant.apartment_id=None

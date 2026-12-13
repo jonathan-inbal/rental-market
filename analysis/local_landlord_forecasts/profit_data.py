@@ -10,12 +10,14 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
+from rental_abm.config import normalize_tax_rate
 from rental_abm.landlord_market import FEATURES, TENANCY_FEATURES, MarketMonth, Observation
 
 
 def decisions(path, seed, policy, first, last, horizon=36, lookback=24, *, tenancy=False, outcome_cutoff=None):
     path = Path(path)
     cfg = json.loads((path / "config_resolved.json").read_text())
+    normalize_tax_rate(cfg["economy"])
     opening = json.loads((path / "initial_state.json").read_text())
     units = opening["apartments"] | opening["reserve_apartments"]
     owners = opening["landlords"]
@@ -85,7 +87,7 @@ def decisions(path, seed, policy, first, last, horizon=36, lookback=24, *, tenan
     area_of = {aid: u["neighborhood_id"] for aid, u in units.items()}
     prev_groups = stock.groupby("month")
     review_period = round(12 * cfg["economy"]["maintenance_rent_review_years"])
-    share = cfg["economy"]["maintenance_rent_share"]
+    share = cfg["economy"].get("tax_rate", 0.)
     rows = []
     for month in range(1, last+1):
         for aid, (q, rent) in signed[month-1].items():

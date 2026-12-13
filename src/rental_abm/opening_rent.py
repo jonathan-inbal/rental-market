@@ -5,6 +5,16 @@ import math
 import sys
 
 from .listing_pressure import vacancy_features
+from .information import information_rng
+
+
+def posted_opening_rent(seed, unit_id, spell_start, target, floor, ceiling, spread):
+    if not spread:
+        return target
+    low, high = max(floor, target*(1-spread)), min(ceiling, target*(1+spread))
+    if low == high:
+        return low
+    return float(information_rng(seed, "opening-listing-price", unit_id, spell_start).uniform(low, high))
 
 
 @lru_cache(maxsize=128)

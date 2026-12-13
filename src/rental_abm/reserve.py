@@ -11,16 +11,46 @@ from .initialization import assign_stabilization
 
 
 def assign_reservation_profit(unit, config):
-    if config.economy.reservation_profit_rule == "maintenance_share" and unit.reservation_profit_share is None:
-        bounds = config.economy.reserve_profit_share if unit.is_reserve else config.economy.original_profit_share
-        unit.reservation_profit_share = float(information_rng(config.run.seed, "reservation-profit", unit.id).uniform(*bounds))
+    e = config.economy
+    if unit.is_reserve and e.conversion_only_reserves:
+        unit.reserve_stock = True  # Some older states identified reserve origin only by reserve_value.
+        unit.reserve_value = unit.reserve_premium = unit.reserve_opening_margin = None
+        unit.reservation_profit_share = 0.
+    elif e.reservation_profit_rule == "maintenance_share" and unit.reservation_profit_share is None:
+        bounds = e.reserve_profit_share if unit.is_reserve else e.original_profit_share
+        unit.reservation_profit_share = (float(information_rng(config.run.seed, "reservation-profit", unit.id).uniform(*bounds))
+                                         if bounds is not None else 0.)
+
+
+def prepare_conversion_reserves(city, config):
+    """Apply the current supply rule to supplied cities, including previously converted stock."""
+    e = config.economy
+    if not e.conversion_only_reserves:
+        return
+    for unit in city.reserve_apartments.values():
+        unit.reserve_stock = True
+        if unit.quality != e.reserve_initial_quality:
+            if e.maintenance_cost_model == "input_linear" and e.reserve_initial_quality == 0:
+                unit.maintenance_base_cost = cost_at_quality(unit, 1., e) - unit.maintenance_rent_surcharge
+            unit.operating_cost = cost_at_quality(unit, e.reserve_initial_quality, e)
+            unit.quality = e.reserve_initial_quality
+        unit.minimum_rental_quality = e.rental_quality_floor
+        assign_reservation_profit(unit, config)
+    for unit in city.apartments.values():
+        if unit.is_reserve or unit.reserve_first_entry_month is not None:
+            unit.reserve_stock = True
+            assign_reservation_profit(unit, config)
 
 
 def admit_reserve(city, unit, review_interval):
+    if unit.requires_full_renovation and (unit.renovation_end_month is None
+            or unit.renovation_target is None or not unit.rentable_at(unit.renovation_target)):
+        raise ValueError("A substandard reserve can be admitted only into a full renovation")
     del city.reserve_apartments[unit.id]
     city.apartments[unit.id] = unit
     city.landlords[unit.owner_id].apartment_ids.append(unit.id)
-    unit.reserve_first_entry_month = unit.available_from = city.month
+    unit.reserve_first_entry_month = city.month
+    unit.available_from = unit.renovation_end_month or city.month
     unit.next_review_month = city.month + review_interval
 
 
@@ -39,28 +69,34 @@ def initialize_reserve(city, config):
         by_neighborhood[post.neighborhood_id].append(post)
     pricing = NeighborhoodPricing(config.pricing, config.run.seed)
     e = config.economy
-    profit_rule = e.reservation_profit_rule == "maintenance_share"
+    profit_rule = e.conversion_only_reserves or e.reservation_profit_rule == "maintenance_share"
     leases = defaultdict(list)
     for aid, lease in city.leases.items():
         home = city.apartments[aid]
-        if abs(home.quality-e.reserve_initial_quality) <= 1:
+        if e.reserve_initial_quality is not None and abs(home.quality-e.reserve_initial_quality) <= 1:
             leases[home.neighborhood_id].append(lease.rent)
-    assessments = {nid: e.maintenance_rent_share*sum(rents)/len(rents) for nid, rents in leases.items()}
+    assessments = {nid: e.tax_rate*sum(rents)/len(rents) for nid, rents in leases.items()}
     sigma = None if profit_rule else log(e.reserve_premium_median / e.reserve_premium_p10) / NormalDist().inv_cdf(.90)
     for source in templates:
         sample = by_neighborhood[source.neighborhood_id]
-        quality = e.reserve_initial_quality if profit_rule else source.quality
+        quality = source.quality if e.reserve_initial_quality is None else e.reserve_initial_quality
         rent = pricing.comparable_rent(sample, quality) if sample else source.last_rent
-        margin = max(0., rent - source.operating_cost)
+        fixed = cost_at_quality(source, quality, e) - source.maintenance_rent_surcharge
+        surcharge = (source.maintenance_rent_surcharge if e.reserve_initial_quality is None
+                     else assessments.get(source.neighborhood_id, 0.))
+        basis = source.operating_cost if e.reserve_initial_quality is None else fixed + surcharge
+        margin = max(0., rent - basis)
+        upkeep_base = source.maintenance_base_cost
+        if quality == 0 and e.maintenance_cost_model == "input_linear":
+            upkeep_base = cost_at_quality(source, 1., e) - source.maintenance_rent_surcharge
         for n in range(1, copies+1):
             aid = f"reserve-{n}-{source.id}"
             premium = None if profit_rule else float(information_rng(config.run.seed, "reserve-premium", aid).lognormal(log(e.reserve_premium_median), sigma))
-            surcharge = assessments.get(source.neighborhood_id, 0.) if profit_rule else source.maintenance_rent_surcharge
-            fixed = cost_at_quality(source, quality, e) - source.maintenance_rent_surcharge
             city.reserve_apartments[aid] = Apartment(
                 id=aid, owner_id=owners.pop(), neighborhood_id=source.neighborhood_id,
                 quality=quality, operating_cost=fixed+surcharge, reserve_stock=True,
-                maintenance_base_cost=source.maintenance_base_cost,
+                minimum_rental_quality=e.rental_quality_floor,
+                maintenance_base_cost=upkeep_base,
                 maintenance_rent_surcharge=surcharge,
                 stabilized=source.stabilized, last_rent=rent, next_review_month=e.review_interval,
                 reserve_opening_margin=None if profit_rule else margin, reserve_premium=premium,

@@ -1,7 +1,7 @@
 """Bounded, nonlinear suburbs/city rent ratio calibrated to two anchors."""
 import math
 from itertools import chain
-from statistics import median
+from statistics import fmean, median
 
 
 def restore_market_price_flags(city, policy):
@@ -33,6 +33,27 @@ def active_market_reference(city, opening_rent):
     if city.suburbs_median_source in ("active_market_rents", "last_active_market_median"):
         return city.suburbs_pricing_median, "last_active_market_median"
     return opening_rent, "opening_reference_rent"
+
+
+def listing_reference(city, months, opening_rent):
+    """Equal weight per public vacancy spell, using its latest ask inside the trailing window."""
+    latest = {}
+    previous = {}
+    for month in range(max(0, city.month-months+1), city.month+1):
+        current = {}
+        for post in city.posted_rents.get(month, {}).values():
+            start = post.listing_start_month
+            if start is None:  # Older snapshots have no spell identifier.
+                start = previous.get(post.apartment_id, month)
+            current[post.apartment_id] = start
+            latest[post.apartment_id, start] = (post.rent, month)
+        previous = current
+    if latest:
+        return (fmean(price for price, _ in latest.values()), "trailing_vacancy_listings",
+                len(latest), max(month for _, month in latest.values()))
+    if city.suburbs_median_source in ("trailing_vacancy_listings", "last_listing_reference"):
+        return city.suburbs_pricing_median, "last_listing_reference", 0, city.suburbs_last_listing_month
+    return opening_rent, "opening_reference_rent", 0, None
 
 
 def rent_ratio(occupancy, economy):

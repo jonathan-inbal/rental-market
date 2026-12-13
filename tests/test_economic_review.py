@@ -97,7 +97,7 @@ class EconomicReviewTests(unittest.TestCase):
 
     def test_owner_appraisal_matches_independent_discounted_cashflows(self):
         cfg = config("buyout_reset", renovation_enabled=True, renovation_evidence="owner_comparables",
-                     renovation_valuation_mode="incremental", maintenance_rent_share=.15)
+                     renovation_valuation_mode="incremental", tax_rate=.15)
         sim = Simulation(cfg)
         sim.city.month = 2
         unit = sim.city.apartments["A1"]

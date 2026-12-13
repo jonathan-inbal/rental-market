@@ -25,6 +25,10 @@ class StandardOutputTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             store = RunStore(cfg, output_dir=folder)
             try:
+                native = store.manifest["native_kernels_available"]
+                self.assertEqual(native.keys(), {"lease_calendar", "condition_curve_pooling", "successor_listing_calendar"})
+                for name in ("_calendar_accel.c", "_pricing_accel.c"):
+                    self.assertTrue((store.path / "source_code" / "src" / "rental_abm" / name).is_file())
                 store.emit({"event": "sample_observed", "month": 1})
                 store.append("sample.csv", {"month": 1, "amount": 20})
                 store.checkpoint(1, {"occupied_count": 1, "new_lease_count": 0, "buyouts_completed": 0})
@@ -174,6 +178,7 @@ class StandardOutputTests(unittest.TestCase):
                 self.assertEqual(settings['immigration_rate'],0)
             for name in ('rents_comparison.png', 'rents_comparison.pdf', 'rent_comparison.csv',
                          'quality_comparison.png', 'quality_comparison.pdf', 'quality_comparison.csv',
+                         'condition_by_stock_comparison.png', 'condition_by_stock_comparison.pdf', 'condition_by_stock_comparison.csv',
                          'surplus_comparison.png', 'surplus_comparison.pdf', 'surplus_comparison.csv'):
                 self.assertGreater((experiment/'plots'/name).stat().st_size, 0)
 
@@ -208,7 +213,7 @@ class StandardOutputTests(unittest.TestCase):
                 self.assertEqual(resolved["pricing"]["withdrawal_rule"], "vacancy_wait_review")
                 diag = json.loads((run/"initialization_diagnostics.json").read_text())
                 self.assertEqual(diag["suburbs_preferred_count"], 0)
-                self.assertEqual(diag["resident_count"], 30)  # 80% of 37, rounded.
+                self.assertEqual(diag["resident_count"], 26)  # 70% of 37, rounded.
                 self.assertEqual(resolved["run"]["initial_listing_limit"], 40)
                 for report in ("welfare_totals.json", "monthly_surplus.csv", "nyc_calibration.csv",
                                "mobility_by_age_tenure.csv", "renovation_forecast_errors.csv"):
@@ -262,7 +267,8 @@ class StandardOutputTests(unittest.TestCase):
         self.assertTrue((path/'initial_tenants.csv').is_file())
         required={'plots/rents.png','plots/rents.pdf','plots/population.png','plots/population.pdf','plots/renovations.png','plots/renovations.pdf'}
         required.update({'plots/neighborhood_composition.png', 'plots/neighborhood_composition.pdf'})
-        for name in ("neighborhood_age_composition", "renovations_by_unit_type", "resident_income", "quality_by_unit_type"):
+        for name in ("neighborhood_age_composition", "renovations_by_unit_type", "resident_income", "quality_by_unit_type",
+                     "condition_by_stock"):
             required.update({f"plots/{name}.png", f"plots/{name}.pdf"})
             self.assertIn(f"plots/{name}.csv", manifest["plot_data"])
         self.assertTrue((path/'plots/neighborhood_composition.csv').is_file())

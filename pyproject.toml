@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rental-abm"
-version = "0.51.0"
+version = "0.52.0"
 description = "A modular monthly landlord-tenant simulation for rent-policy experiments"
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24,<3", "pandas>=2,<3", "scipy>=1.10,<2", "matplotlib>=3.7,<4"]
+
+[project.optional-dependencies]
+metal = ["pyobjc-framework-Metal>=10; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -14,8 +14,13 @@ PRODUCER_SURPLUS_BASIS = "rent less renovations and buyout payments"
 def period_welfare_totals(monthly):
     fields = ("consumer_surplus", "housing_consumer_surplus", "buyout_lump_sums_received", "producer_surplus",
               "landlord_profit", "landlord_cash_profit", "social_surplus", "unaffordable_suburbs_months",
-              "consumer_surplus_with_affordable_suburbs", "resident_months")
-    return {field: float(monthly[field].sum()) if len(monthly) else None for field in fields if field in monthly}
+              "consumer_surplus_with_affordable_suburbs", "housing_surplus_at_affordability_ceiling", "resident_months")
+    totals = {field: float(monthly[field].sum()) if len(monthly) else None for field in fields if field in monthly}
+    if "consumer_surplus_with_affordable_suburbs" in totals and "housing_surplus_at_affordability_ceiling" not in totals:
+        # Older ledgers already recorded the two inputs, including transfers separately.
+        housing = monthly.get("housing_consumer_surplus", monthly.consumer_surplus)
+        totals["housing_surplus_at_affordability_ceiling"] = float((housing - monthly.consumer_surplus_with_affordable_suburbs).sum()) if len(monthly) else None
+    return totals
 
 
 def zero_utility_willingness_to_pay(rent, consumption, utility, alpha, spending_multiplier):
@@ -92,7 +97,9 @@ def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
         # With an infeasible suburban option, WTP is the city's affordability
         # ceiling. Report that contribution so the two cases remain identifiable.
         residents["consumer_surplus_with_affordable_suburbs"] = residents.consumer_surplus.where(affordable, 0.)
-        tenant_amounts.extend(["unaffordable_suburbs_months", "consumer_surplus_with_affordable_suburbs"])
+        residents["housing_surplus_at_affordability_ceiling"] = residents.consumer_surplus.where(~affordable, 0.)
+        tenant_amounts.extend(["unaffordable_suburbs_months", "consumer_surplus_with_affordable_suburbs",
+                               "housing_surplus_at_affordability_ceiling"])
     owner_amounts = ["gross_rental_income", "operating_costs", "renovation_costs", "turnover_costs", "buyout_payments"]
     columns = pd.read_csv(run_dir / "landlords.csv", nrows=0).columns
     owner_amounts.extend(name for name in ("rent_assessment","withdrawn_costs") if name in columns)

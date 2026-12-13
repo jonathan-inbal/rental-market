@@ -5,10 +5,13 @@ import math
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator, PercentFormatter, StrMethodFormatter
 import pandas as pd
 from .report_window import burn_in_for_run, reported_months, window_surplus
 from .demographics import AGE_BANDS, GROUPS, age_band
 from .config import BUYOUT_RESET_SCENARIOS, FIXED_POLICY_SHARES
+from .stock_reporting import CONDITION_COHORTS, QUALITY_COUNTS, occupied_rent_by_quality, quality_statistics, renovation_activity
+from .stock_reporting import is_regulated as is_regulated
 
 COLORS = {"free_market": "#277DA8", "stabilized": "#D18028", "buyout_reset": "#7759A5", "vacancy_reset": "#936100",
           "stabilized_full": "#00776C", "buyout_reset_half": "#AD3947"}
@@ -28,6 +31,8 @@ UNIT_TYPE_COLORS = {
 }
 QUALITY_COLUMNS = {"All apartments": "average_quality", "Stabilized": "average_quality_stabilized",
                    "Unregulated": "average_quality_unregulated"}
+VACANCY_COLUMNS = {"All apartments": "market_vacancy_rate", "Stabilized": "market_vacancy_rate_stabilized",
+                   "Unregulated": "market_vacancy_rate_unregulated"}
 COMPOSITION_COLORS = {"A": "#277DA8", "B": "#D18028", "C": "#009E73",
                       "D": "#7759A5", "Unspecified": "#9CA3AF"}
 AGE_COLORS = dict(zip(AGE_BANDS, ("#386CB0", "#F0027F", "#1B9E77", "#B75908", "#7570B3",
@@ -129,12 +134,17 @@ def plot_run(run_dir):
     plot_neighborhood_compositions(run_dir)
     plot_commute_map(run_dir)
     plot_resident_income(frame, run_dir)
-    plot_quality_history(frame, run_dir)
+    quality = quality_history(frame, run_dir)
+    plot_unit_history(quality, run_dir, vacancy=False)
+    plot_condition_by_stock([quality], run_dir / "plots", comparison=False)
+    plot_reserve_admissions([quality], run_dir / "plots", comparison=False)
+    plot_rent_by_quality([rent_quality_profile(frame, run_dir)], run_dir / "plots", comparison=False)
+    plot_unit_history(vacancy_history(frame, run_dir), run_dir, vacancy=True)
     if "suburbs_pricing_mode" in frame and frame.suburbs_pricing_mode.eq("median_ratio").any():
         plot_suburbs(frame,run_dir)
     if {"renovating_count", "average_quality", "renovation_costs"}.issubset(frame.columns):
-        plot_renovations(frame, run_dir)
-        plot_renovations_by_type(frame, run_dir)
+        plot_renovations(frame, run_dir, quality)
+        plot_renovations_by_type(quality, run_dir)
     if "mean_unit_maintenance" in frame:
         plot_market_activity(frame,run_dir)
     return output
@@ -150,7 +160,7 @@ def plot_market_activity(frame, run_dir):
                             ("avg_rent_overall","Mean occupied rent","#277DA8"),
                             ("mean_unit_maintenance","Mean unit maintenance","#D18028")]:
         line(axes[1],frame.month,frame[col],label,color)
-    for col,label,color in [("occupied_count","Occupied","#277DA8"),("market_vacancy_count","Available vacant stock","#468B68"),
+    for col,label,color in [("occupied_count","Occupied","#277DA8"),("market_vacancy_count","Physically vacant active stock","#468B68"),
                             ("withdrawn_count","Withdrawn","#D18028"),("renovating_count","Renovating","#7759A5")]:
         line(axes[2],frame.month,frame[col],label,color)
     return finish(fig,axes,Path(run_dir)/"plots"/"market_activity")
@@ -187,14 +197,15 @@ def plot_population(frame, run_dir):
     return finish(fig, axes, Path(run_dir) / "plots" / "population")
 
 
-def plot_renovations(frame, run_dir):
-    quality = quality_history(frame, Path(run_dir))
+def plot_renovations(frame, run_dir, quality=None):
+    if quality is None:
+        quality = quality_history(frame, Path(run_dir))
     fig, axes = axes_for("Housing quality and renovation", quality.policy_label.iloc[0],
                         titles=["Average apartment quality", "Apartment states", "Renovation spending"],
                         ylabels=["Quality points", "Units", "Currency / month"],
                         footer="Renovations are paid upfront; units return after construction and qualify again after the cooldown.")
     stocks = frame
-    draw_quality_lines(axes[0], quality)
+    draw_unit_type_lines(axes[0], quality, QUALITY_COLUMNS)
     for column, label, color in [("active_apartment_count","On market","#277DA8"),
                                   ("withdrawn_count","Withdrawn","#D18028"),
                                   ("renovating_count","Being renovated","#7759A5")]:
@@ -212,7 +223,7 @@ def plot_suburbs(frame,run_dir):
         titles=["City reference and suburban rent","Suburbs/city rent ratio","City occupancy used for pricing"],
         ylabels=["Monthly rent","Rent ratio","Occupancy (%)"],
         footer="The monthly quote uses occupancy and the city rent reference measured before tenants search.")
-    for col,label,color in [("suburbs_city_median_rent_reference","City rent reference","#277DA8"),
+    for col,label,color in [("suburbs_city_rent_reference" if "suburbs_city_rent_reference" in frame else "suburbs_city_median_rent_reference","City rent reference","#277DA8"),
                             ("suburbs_rent","Suburbs quote","#7759A5")]:
         line(axes[0],frame.month,frame[col],label,color)
     line(axes[1],frame.month,frame.suburbs_target_rent_ratio,"Curve ratio","#277DA8")
@@ -332,6 +343,12 @@ def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
     plot_surplus_comparison(run_dirs, output_dir, window=surplus_window)
     quality_frames = [quality_history(frame, Path(path)) for path, frame in zip(run_dirs, frames)]
     plot_quality_comparison(quality_frames, output_dir)
+    plot_condition_by_stock(quality_frames, output_dir, comparison=True)
+    plot_reserve_admissions(quality_frames, output_dir, comparison=True)
+    plot_rent_by_quality([rent_quality_profile(frame, path) for frame, path in zip(frames, run_dirs)],
+                         output_dir, comparison=True)
+    vacancy_frames = [vacancy_history(frame, Path(path)) for path, frame in zip(run_dirs, frames)]
+    plot_unit_comparison(vacancy_frames, output_dir, vacancy=True)
     if not {"resident_count", "new_lease_count", "withdrawn_count"}.issubset(data.columns):
         return output
     activity = groups[["resident_count", "new_lease_count", "withdrawn_count"]].mean().reset_index()
@@ -411,7 +428,9 @@ def plot_neighborhoods(run_dir):
 
 def snapshot_age_band(tenant, month):
     age = tenant.get("head_age")
-    return age_band(age + (month - tenant.get("age_reference_month", 0))/12) if age is not None else None
+    # Older snapshots predate the age flag and always advanced calendar age.
+    elapsed = (month - tenant.get("age_reference_month", 0))/12 if tenant.get("age_advances", True) else 0.
+    return age_band(age + elapsed) if age is not None else None
 
 
 def neighborhood_composition(state, dimension="group"):
@@ -648,10 +667,6 @@ def plot_commute_map(run_dir):
     return save_figure(fig, run_dir/"plots"/"commute_map")
 
 
-def is_regulated(scenario, unit):
-    return scenario != "free_market" and unit.get("stabilized", False)
-
-
 def quality_policy_label(scenario, run_dir, *, compact=False):
     if scenario == "free_market":
         return "Free market"
@@ -676,139 +691,297 @@ def quality_policy_label(scenario, run_dir, *, compact=False):
 
 
 def quality_history(frame, run_dir):
-    """Read monthly qualities and recover missing archived stats from unit histories."""
     if frame.empty:
         return None
-    columns = list(QUALITY_COLUMNS.values())
-    scenario = frame.scenario.iloc[0]
-    series = frame.reindex(columns=["month", *columns]).set_index("month").astype(float)
-    has_quality_data = columns[0] in frame.columns
-    units_path = run_dir / "apartments.csv"
-    if not set(columns).issubset(frame.columns) and units_path.is_file():
-        available = set(pd.read_csv(units_path, nrows=0).columns)
-        if {"month", "quality"}.issubset(available):
-            has_quality_data = True
-            fields = [name for name in ("month", "quality", "regulated", "state") if name in available]
-            units = pd.read_csv(units_path, usecols=fields)
-            if "state" in units:
-                # Unit histories cover the physical stock. Monthly quality covers admitted rentals.
-                units = units.loc[units.state.ne("reserve")]
-            by_month = units.groupby("month").quality
-            series = series.combine_first(by_month.mean().rename(columns[0]).to_frame())
-            if "regulated" in units:
-                for regulated, column in zip((True, False), columns[1:]):
-                    means = units[units.regulated.eq(regulated)].groupby("month").quality.mean()
-                    series = series.combine_first(means.rename(column).to_frame())
-
-    series = series.reindex(frame.month)
-    if has_quality_data:
-        return series.reindex(columns=columns).sort_index().rename_axis("month").reset_index().assign(
-            scenario=scenario, policy_label=quality_policy_label(scenario, run_dir))
+    run_dir = Path(run_dir)
+    series = quality_statistics(frame, run_dir)
+    if series is not None:
+        scenario = frame.scenario.iat[0]
+        return series.assign(scenario=scenario, policy_label=quality_policy_label(scenario, run_dir))
     return None
 
 
-def draw_quality_lines(ax, series):
+def rent_quality_profile(frame, run_dir):
+    if frame.empty:
+        return None
+    profile = occupied_rent_by_quality(run_dir, frame.month)
+    if profile is None:
+        return None
+    scenario = frame.scenario.iat[0]
+    return profile.assign(scenario=scenario, policy_label=quality_policy_label(scenario, Path(run_dir), compact=True),
+                          first_month=frame.month.min(), last_month=frame.month.max())
+
+
+def policy_curves(table):
+    """Keep policy colors consistent, including comparisons with more than one coverage per scenario."""
+    styles = ("-", "--", "-.", ":")
+    seen = {}
+    for (scenario, label), group in table.groupby(["scenario", "policy_label"], sort=False):
+        index = seen.get(scenario, 0)
+        yield label, group, dict(color=COLORS.get(scenario, "#536174"), ls=styles[index % len(styles)])
+        seen[scenario] = index + 1
+
+
+def plot_rent_by_quality(profiles, output_dir, *, comparison):
+    profiles = [p for p in profiles if p is not None and not p.empty]
+    if not profiles:
+        return None
+    data = pd.concat(profiles, ignore_index=True)
+    table = data.groupby(["scenario", "policy_label", "quality_band"], as_index=False).agg(
+        mean_contract_rent=("mean_contract_rent", "mean"), occupied_unit_months=("occupied_unit_months", "sum"),
+        runs_observed=("mean_contract_rent", "count"), runs=("mean_contract_rent", "size"),
+        first_month=("first_month", "min"), last_month=("last_month", "max"))
+    output = Path(output_dir) / ("rent_by_quality_comparison" if comparison else "rent_by_quality")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(output.with_suffix(".csv"), index=False)
+
+    same_window = data.first_month.nunique() == 1 and data.last_month.nunique() == 1
+    window = (f"Simulation months {data.first_month.iat[0]}–{data.last_month.iat[0]}"
+              if same_window else "Each run’s reporting window")
+    fig, ax = plt.subplots(figsize=(11, 6))
+    fig.subplots_adjust(left=.11, right=.96, top=.75 if comparison else .82, bottom=.17)
+    fig.text(.11, .94, "Average contract rent by apartment condition", fontsize=19, weight="bold", color="#243449")
+    fig.text(.11, .88, window + ("   ·   Equal weight per run within policy" if comparison else
+                                 f"   ·   {data.policy_label.iat[0]}"), fontsize=10, color="#536174")
+    for label, group, style in policy_curves(table):
+        ax.plot(group.quality_band, group.mean_contract_rent, marker="o", markersize=5, label=label, **style)
+    if comparison:
+        ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), ncol=3, fontsize=8, frameon=False, borderaxespad=0)
+    ax.set_xticks(sorted(table.quality_band.unique()))
+    ax.set_xlabel("Apartment condition (nearest whole point)")
+    ax.set_ylabel("Mean monthly rent")
+    ax.yaxis.set_major_formatter(StrMethodFormatter("${x:,.0f}"))
+    ax.grid(axis="y", alpha=.22)
+    ax.spines[["top", "right"]].set_visible(False)
+    if table.mean_contract_rent.isna().all():
+        ax.text(.5, .5, "No occupied apartments in this period", ha="center", transform=ax.transAxes)
+    fig.text(.11, .055, "Each occupied apartment contributes its contract rent once per month. Empty bands have no rent observation.",
+             fontsize=9, color="#536174")
+    return save_figure(fig, output)
+
+
+def plot_reserve_admissions(frames, output_dir, *, comparison):
+    measures = ["activated_reserve_count", "reserve_activations", "average_quality_admitted_reserve"]
+    observed = [frame for frame in frames if frame is not None and frame.filter(items=measures).notna().any().any()]
+    if not observed:
+        return None
+    keys = ["scenario", "policy_label", "month"]
+    grouped = pd.concat(observed, ignore_index=True).groupby(keys, sort=True)[measures]
+    table = grouped.mean().join(grouped.count().add_suffix("_runs_observed")).reset_index()
+    output = Path(output_dir) / ("reserve_admissions_and_condition_comparison" if comparison else "reserve_admissions_and_condition")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(output.with_suffix(".csv"), index=False)
+
+    subtitle = f"Simulation months {table.month.min()}–{table.month.max()}"
+    subtitle += "   ·   Equal weight per run within policy" if comparison else f"   ·   {table.policy_label.iat[0]}"
+    fig, axes = axes_for("Reserve admissions and apartment condition", subtitle,
+                         titles=["Total reserve apartments admitted since simulation start", "First admissions this month",
+                                 "Mean current condition of all admitted reserves"],
+                         ylabels=["Apartments", "Apartments / month", "Condition points"],
+                         footer="Each reserve counts once. Its condition updates when renovation finishes. The condition curve starts with the first admission.")
+    fig.subplots_adjust(top=.77 if comparison else .84, bottom=.10, hspace=.52)
+    legend = {}
+    for label, group, style in policy_curves(table):
+        caption = label.replace(" · ", "\n", 1)
+        if group.activated_reserve_count.eq(0).all():
+            caption += " (0 admitted)"
+        for ax, column in zip(axes, measures):
+            if group[column].notna().any():
+                curve, = ax.plot(group.month, group[column], marker="o" if group[column].count() == 1 else None,
+                                 drawstyle="steps-post" if column == "activated_reserve_count" else "default", **style)
+                legend[caption] = curve
+    if comparison and legend:
+        fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(.5, .895),
+                   ncol=min(3, len(legend)), frameon=False, fontsize=8)
+    for ax in axes[:2]:
+        top = max(1, ax.get_ylim()[1])
+        ax.set_ylim(-.025 * top, top)
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True, nbins=5))
+    axes[2].set_ylim(-.25, max(10, axes[2].get_ylim()[1]))
+    for ax in axes:
+        if not ax.lines:
+            ax.text(.5, .5, "No observations in this period", ha="center", transform=ax.transAxes)
+    return save_figure(fig, output)
+
+
+def vacancy_history(frame, run_dir):
+    """Rates within active rental stock; reconstruct from unit states for older runs."""
+    if frame.empty:
+        return None
+    columns = list(VACANCY_COLUMNS.values())
+    rates = frame.set_index("month").reindex(columns=columns).astype(float)
+    if not set(columns).issubset(frame):
+        path = run_dir / "apartments.csv"
+        fields = ["month", "state", "regulated", "occupied"]
+        if path.is_file() and set(fields).issubset(pd.read_csv(path, nrows=0)):
+            counts = []
+            for rows in pd.read_csv(path, usecols=fields, chunksize=100_000):
+                active = rows.loc[rows.month.isin(rates.index) & rows.state.eq("on_market")]
+                counts.append(active.groupby(["month", "regulated"]).occupied.agg(["size", "sum"]))
+            if counts:
+                totals = pd.concat(counts).groupby(level=[0, 1]).sum()
+                stock = totals.groupby(level="month").sum()
+                recovered = (1 - stock["sum"] / stock["size"]).rename(columns[0]).to_frame()
+                typed = (1 - totals["sum"] / totals["size"]).unstack("regulated")
+                recovered = recovered.join(typed.rename(columns={True: columns[1], False: columns[2]}))
+                rates = rates.combine_first(recovered).reindex(index=rates.index, columns=columns)
+        elif columns[0] not in frame:
+            return None
+    scenario = frame.scenario.iat[0]
+    return rates.reset_index().assign(scenario=scenario, policy_label=quality_policy_label(scenario, run_dir))
+
+
+def draw_unit_type_lines(ax, series, columns):
     """Only repeat a type's mean as a separate overall curve when it adds information."""
     scenario = series.scenario.iloc[0]
-    types = [(name, col) for name, col in list(QUALITY_COLUMNS.items())[1:]
+    overall = series[columns["All apartments"]]
+    types = [(name, col) for name, col in list(columns.items())[1:]
              if col in series and series[col].notna().any()]
-    single = len(types) == 1 and series.average_quality.equals(series[types[0][1]])
+    single = len(types) == 1 and overall.equals(series[types[0][1]])
     for label, column in types:
         color = UNIT_TYPE_COLORS.get((scenario, label.lower()), COLORS.get(scenario, "gray"))
         ax.plot(series.month, series[column], color=color, ls="--" if label == "Unregulated" and not single else "-",
                 lw=2, marker="o" if series[column].count() == 1 else None,
                 label=f"{label} apartments" + (" (all units)" if single else ""))
-    if not single and series.average_quality.notna().any():
-        ax.plot(series.month, series.average_quality, color="#243449", lw=2.5, ls=":" if types else "-",
-                marker="o" if series.average_quality.count() == 1 else None, label="All apartments")
+    if not single and overall.notna().any():
+        ax.plot(series.month, overall, color="#243449", lw=2.5, ls=":" if types else "-",
+                marker="o" if overall.count() == 1 else None, label="All apartments")
 
 
-def quality_figure(series, output, *, comparison):
+def unit_type_figure(series, output, *, comparison, vacancy):
     groups = list(series.groupby(["scenario", "policy_label"], sort=False))
-    title = "Average apartment quality by policy and apartment type" if comparison else "Average apartment quality by apartment type"
+    metric = "Physical vacancy of active rentals" if vacancy else "Average apartment quality"
+    title = metric + (" by policy and apartment type" if comparison else " by apartment type")
     subtitle = f"Simulation months {series.month.min()}–{series.month.max()}"
     if comparison:
         subtitle += "   ·   Equal weight per run within each policy"
     fig, axes = axes_for(title, subtitle, titles=[label for (_, label), _ in groups],
-                         ylabels=["Quality points"] * len(groups),
-                         footer="Each admitted apartment counts once, including vacant, withdrawn and renovating units. Reserves enter at admission.")
+                         ylabels=["Physically vacant share" if vacancy else "Quality points"] * len(groups),
+                         footer=("Vacant / active rentals within each type. Withdrawn, renovating and never-admitted units are excluded."
+                                 if vacancy else "Each admitted apartment counts once, including vacant, withdrawn and renovating units. Reserves enter at admission."))
     fig.set_size_inches(12, 3.1 + 2.15 * len(groups))
     fig.subplots_adjust(right=.74, hspace=.45)
     for ax, (_, group) in zip(axes, groups):
         if ax is not axes[0]:
             ax.sharey(axes[0])
-        draw_quality_lines(ax, group.sort_values("month"))
+        draw_unit_type_lines(ax, group.sort_values("month"), VACANCY_COLUMNS if vacancy else QUALITY_COLUMNS)
+    if vacancy:
+        axes[0].yaxis.set_major_formatter(PercentFormatter(1))
+        axes[0].set_ylim(bottom=0, top=min(1, max(.05, axes[0].get_ylim()[1])))
     return finish(fig, axes, output, external_legend=True)
 
 
 def plot_quality_history(frame, run_dir):
-    series = quality_history(frame, run_dir)
+    return plot_unit_history(quality_history(frame, run_dir), run_dir, vacancy=False)
+
+
+def plot_unit_history(series, run_dir, *, vacancy):
     if series is None:
         return None
-    output = run_dir / "plots" / "quality_by_unit_type"
+    output = run_dir / "plots" / ("vacancy_by_unit_type" if vacancy else "quality_by_unit_type")
     output.parent.mkdir(parents=True, exist_ok=True)
-    series.to_csv(output.with_suffix(".csv"), index=False)
-    return quality_figure(series, output, comparison=False)
+    columns = VACANCY_COLUMNS if vacancy else QUALITY_COLUMNS
+    series[["month", *columns.values(), "scenario", "policy_label"]].to_csv(output.with_suffix(".csv"), index=False)
+    return unit_type_figure(series, output, comparison=False, vacancy=vacancy)
 
 
 def plot_quality_comparison(frames, output_dir):
+    return plot_unit_comparison(frames, output_dir, vacancy=False)
+
+
+def plot_unit_comparison(frames, output_dir, *, vacancy):
     observed = [frame if "policy_label" in frame else frame.assign(policy_label=frame.scenario.replace(NAMES))
                 for frame in frames if frame is not None and not frame.empty]
     if not observed:
         return None
-    columns = list(QUALITY_COLUMNS.values())
+    columns = list((VACANCY_COLUMNS if vacancy else QUALITY_COLUMNS).values())
     keys = ["scenario", "policy_label", "month"]
     grouped = pd.concat(observed, ignore_index=True).groupby(keys, sort=False)[columns]
     means = grouped.mean().reset_index()
+    output = output_dir / ("vacancy_comparison" if vacancy else "quality_comparison")
     means.merge(grouped.count().add_suffix("_runs_observed").reset_index(), on=keys).to_csv(
-        output_dir / "quality_comparison.csv", index=False)
-    return quality_figure(means, output_dir / "quality_comparison", comparison=True)
+        output.with_suffix(".csv"), index=False)
+    return unit_type_figure(means, output, comparison=True, vacancy=vacancy)
 
 
-def plot_renovations_by_type(frame, run_dir):
-    run_dir = Path(run_dir)
-    initial_path = run_dir / "initial_state.json"
-    starts_path = run_dir / "renovation_starts.csv"
-    events_path = run_dir / "events.jsonl"
-    if not initial_path.is_file() or not (starts_path.is_file() or events_path.is_file()):
+def plot_condition_by_stock(frames, output_dir, *, comparison):
+    """Compare the same original units, homes in use and the reserves admitted to date."""
+    quality = list(CONDITION_COHORTS.values())
+    sizes = [QUALITY_COUNTS[column] for column in quality]
+    observed = [frame for frame in frames if frame is not None and not frame.empty]
+    if not any(frame.filter(items=quality + sizes).notna().any().any() for frame in observed):
         return None
-    scenario = frame.scenario.iloc[0]
-    units = json.loads(initial_path.read_text())["apartments"]
-    types = {key: "stabilized" if is_regulated(scenario, unit) else "unregulated" for key, unit in units.items()}
-    if starts_path.is_file():
-        starts = pd.read_csv(starts_path, usecols=["month", "apartment_id", "cost"])
-    else:
-        with events_path.open() as handle:
-            records = [json.loads(line) for line in handle if '"renovation_started"' in line]
-        starts = pd.DataFrame.from_records(
-            (event for event in records if event["event"] == "renovation_started"),
-            columns=["month", "apartment_id", "cost"])
-    starts["unit_type"] = starts.apartment_id.map(types)
-    months = pd.Index(frame.month, name="month").unique()
-    fig, axes = axes_for("Renovations by unit type", NAMES.get(scenario, scenario),
-                         titles=["Projects started each month", "Cumulative starts per 100 units"],
-                         ylabels=["Projects", "Projects per 100 units"],
-                         footer="Unit type follows the policy in force. A unit can start more than one project over the run.")
-    tables = []
-    for unit_type in ("stabilized", "unregulated"):
-        stock = sum(value == unit_type for value in types.values())
-        if not stock:
-            continue
-        grouped = starts[starts.unit_type == unit_type].groupby("month")
-        counts = grouped.size().reindex(months, fill_value=0)
-        cumulative = counts.cumsum()
-        rates = 100*cumulative/stock
-        spending = grouped.cost.sum().reindex(months, fill_value=0)
-        tables.append(pd.DataFrame(dict(month=months, unit_type=unit_type, units=stock, starts=counts,
-                                        cumulative_starts=cumulative, starts_per_100_units=rates, spending=spending)))
-        label = f"{unit_type.capitalize()} ({stock:,} units)"
-        color = UNIT_TYPE_COLORS.get((scenario, unit_type), COMPOSITION_COLORS["A"])
-        for axis, series in zip(axes, (counts, rates)):
-            line(axis, months, series, label, color, "--" if unit_type == "unregulated" else "-")
-    output = run_dir/"plots"/"renovations_by_unit_type"
+    keys = ["scenario", "policy_label", "month"]
+    output = Path(output_dir) / ("condition_by_stock_comparison" if comparison else "condition_by_stock")
     output.parent.mkdir(parents=True, exist_ok=True)
-    columns = ["month", "unit_type", "units", "starts", "cumulative_starts", "starts_per_100_units", "spending"]
-    (pd.concat(tables) if tables else pd.DataFrame(columns=columns)).to_csv(output.with_suffix(".csv"), index=False)
+    table = pd.concat(observed, ignore_index=True).reindex(columns=keys + quality + sizes)
+    if comparison:
+        groups = table.groupby(keys, sort=False)
+        table = groups[quality + sizes].mean().join(groups[quality].count().add_suffix("_runs_observed"))
+        table = table.join(groups.size().rename("runs")).reset_index()
+    table.to_csv(output.with_suffix(".csv"), index=False)
+
+    subtitle = f"Simulation months {table.month.min()}–{table.month.max()}"
+    subtitle += "   ·   Equal weight per run within policy" if comparison else f"   ·   {table.policy_label.iat[0]}"
+    footer = "Original and admitted reserve stock include withdrawn and renovating units. Occupied homes come from either group."
+    if not comparison and table.activated_reserve_count.eq(0).all():
+        footer += "\nThis run has no admitted reserves during the reporting period."
+    fig, axes = axes_for("Apartment condition by stock and policy" if comparison else "Apartment condition by stock",
+                         subtitle, titles=list(CONDITION_COHORTS) if comparison else ["Mean physical condition"],
+                         ylabels=["Condition points"] * (len(quality) if comparison else 1), footer=footer)
+    if comparison:
+        policies = list(policy_curves(table))
+        legend = {}
+        for ax in axes[1:]:
+            ax.sharey(axes[0])
+        for label, group, style in policies:
+            values = group.sort_values("month")
+            for ax, column in zip(axes, quality):
+                if values[column].notna().any():
+                    curve, = ax.plot(values.month, values[column], marker="o" if values[column].count() == 1 else None, **style)
+                    legend[label.replace(" · ", "\n", 1)] = curve
+        # Reserve space once for the policy legend across the three aligned panels.
+        legend_rows = max(1, math.ceil(len(legend) / 3))
+        fig.set_size_inches(11, 9 + .55 * legend_rows)
+        fig.subplots_adjust(top=.85 - .045 * legend_rows, right=.95, hspace=.48)
+        if legend:
+            fig.legend(legend.values(), legend.keys(), loc="upper center", bbox_to_anchor=(.51, .90),
+                       ncol=min(3, len(legend)), frameon=False, fontsize=9)
+        for ax, column in zip(axes, quality):
+            empty = [label for label, group, _ in policies if group[QUALITY_COUNTS[column]].eq(0).all()]
+            if not ax.lines:
+                ax.text(.5, .5, "No condition observations in this period", ha="center", transform=ax.transAxes)
+            elif empty:
+                ax.text(.99, .04, "No units in this group for " + " / ".join(empty), ha="right",
+                        fontsize=8, color="#536174", transform=ax.transAxes, wrap=True,
+                        bbox=dict(facecolor="white", alpha=.85, edgecolor="none", pad=1))
+        return save_figure(fig, output)
+    fig.set_size_inches(11, 6)
+    fig.subplots_adjust(top=.78, bottom=.18)
+    for (label, column), color in zip(CONDITION_COHORTS.items(), ("#243449", "#277DA8", "#D18028")):
+        if table[column].notna().any():
+            axes[0].plot(table.month, table[column], color=color, label=label,
+                         marker="o" if table[column].count() == 1 else None)
+    return finish(fig, axes, output)
+
+
+def plot_renovations_by_type(frame, run_dir, *, output_dir=None):
+    run_dir = Path(run_dir)
+    table = renovation_activity(frame, run_dir)
+    if table is None:
+        return None
+    scenario = frame.scenario.iat[0]
+    fig, axes = axes_for("Renovations by unit type", quality_policy_label(scenario, run_dir),
+                         titles=["Projects started each month", "Cumulative sum of monthly starts per 100 admitted units"],
+                         ylabels=["Projects", "Starts per 100 units"],
+                         footer="Each month's denominator includes original and admitted reserve units of that type. Starts accumulate from the first reported month.")
+    for unit_type, rows in table.groupby("unit_type", sort=False):
+        color = UNIT_TYPE_COLORS.get((scenario, unit_type), COMPOSITION_COLORS["A"])
+        for axis, column in zip(axes, ("starts", "starts_per_100_units")):
+            line(axis, rows.month, rows[column], unit_type.capitalize(), color, "--" if unit_type == "unregulated" else "-")
+    output = (Path(output_dir) if output_dir is not None else run_dir / "plots") / "renovations_by_unit_type"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(output.with_suffix(".csv"), index=False)
     return finish(fig, axes, output)
 
 

@@ -8,11 +8,28 @@ from common import ROOT, config
 
 sys.path.insert(0, str(ROOT / "analysis/listing_price_pilot"))
 from branches import FIRST, ListingExperiment, MatchedOrder, event_digest, select_listings
+from diagnostic import TrialCity
 from renovation_pairs import settlement, summarize_branch
+from test_shared_landlord_profit import fixture
 from trial_results import control_digest
 
 
 class ListingPricePilotTests(unittest.TestCase):
+    def test_focal_price_is_exact_and_control_uses_the_standard_opening_draw(self):
+        baseline, unit = fixture()
+        baseline._price_with_appraisal([unit])
+        for specified, expected in ((None, unit.asking_rent), (500., 500.)):
+            base, subject = fixture()
+            trial = TrialCity.__new__(TrialCity)
+            trial.__dict__.update(vars(base))
+            trial.focal = (trial.city.month, subject.id)
+            trial.trial_price = specified
+            trial._price_vacancies({})
+            post = trial.city.posted_rents[trial.city.month][subject.id]
+            self.assertEqual(post.rent, expected)
+            self.assertIsNone(post.lowest_rent)
+            self.assertIs(trial.forecast_at_origin, trial.appraisal.forecast(subject))
+
     def test_paired_cash_discounts_invoices_on_commitment_and_outside_use_only_when_withdrawn(self):
         unit=SimpleNamespace(state="renovating",quality=1.,withdrawn=False,on_market=False,renovation_end_month=12)
         sim=SimpleNamespace(city=SimpleNamespace(month=11,apartments={"A":unit},leases={}),
