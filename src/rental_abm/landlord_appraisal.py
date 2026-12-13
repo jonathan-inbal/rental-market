@@ -26,6 +26,10 @@ class ConstructionCosts(NamedTuple):
 class LandlordAppraisal:
     def __init__(self, config, city, policy):
         self.city, self.policy = city, policy
+        # Older programmatic policies supplied ceilings only. Use the configured
+        # turnover law for both their comparable prices and their future rents.
+        self.cap_survives_turnover = getattr(policy, "cap_survives_turnover",
+                                             config.run.scenario in PERPETUAL_STABILIZATION)
         prepare_conversion_reserves(city, config)
         self.pricing, self.economy = config.pricing, config.economy
         self.config = config
@@ -41,7 +45,8 @@ class LandlordAppraisal:
         self.occupied_references = {}
 
     def begin_month(self, *, evidence_month=None):
-        self.market = MarketMonth.from_city(self.city, self.config, as_of=evidence_month, regulated=self.policy.regulated)
+        self.market = MarketMonth.from_city(self.city, self.config, as_of=evidence_month,
+                                           regulated=self.policy.regulated, cap_survives_turnover=self.cap_survives_turnover)
         self.expiries = RenewalEvidence(self.city,self.market.month,self.pricing,self.config.run.seed) if self.pricing.uses_tenancy_calendar else None
         self.outcome_evidence = None
         if self.pricing.uses_listing_outcomes and self.market.condition is None:
@@ -134,13 +139,9 @@ class LandlordAppraisal:
                                         handover=delay if after_renovation else 0, include_own=include_own) if self.expiries else None)
             future_cost = fixed*growth**delay+(reassessed if review <= delay else surcharge)
             floor = min(ceiling,future_cost*(1 if regulated else self.pricing.vacancy_floor_multiple))
-            # The same law that constrains today's quote also governs future
-            # successor rents. Older programmatic policies supplied only ceilings.
-            survives_turnover = getattr(self.policy, "cap_survives_turnover",
-                                        self.config.run.scenario in PERPETUAL_STABILIZATION)
             rentable = unit.rentable_at(q)
             self.forecasts[key] = RentForecast(ev,q,regulated,self.pricing,e,ceiling,costs,floor,
-                                               perpetual=regulated and survives_turnover, rentable=rentable,
+                                               perpetual=regulated and self.cap_survives_turnover, rentable=rentable,
                                                tenure=max(0,self.city.month-lease.start_month) if lease else 0,
                                                contract_cap=getattr(self.policy, "annual_cap", None),
                                                review_interval=self.policy.review_interval,

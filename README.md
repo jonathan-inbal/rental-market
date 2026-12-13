@@ -67,7 +67,7 @@ The comparison runner initializes the city once per seed and runs one independen
 
 Use `python scripts/run_experiments.py --four-policies --immigration-rate 0.09 --workers 4` for one matched four-policy comparison at 9% annual potential immigration. It includes the free market, 50% perpetual stabilization, 100% stabilization with buyouts and vacancy resets, and 100% perpetual stabilization without buyouts. The last policy is also available to individual runs as `--scenario stabilized_full`. Its rent cap follows the unit across tenant turnover, including reserve units after their first lease.
 
-Standard reports exclude the first 120 settlement months. In a 360-month run, welfare, event counts and period averages use months 121–360 inclusive. Final outcomes use month 360. A final-120-month table uses months 241–360. The setting is `run.report_burn_in_months`. A run that ends during settling has no reportable outcomes. Raw monthly, agent and event histories retain the complete trajectory for replay and audit. Opening counts and diagnostics describe initialization separately.
+Time-series plots cover every recorded settlement month, including the settling period. Neighborhood maps compare the opening and final populations. In a standard 360-month run, summary welfare totals, event counts and period averages use months 121–360 inclusive. Final outcomes use month 360. A final-120-month table uses months 241–360. The setting for summary statistics is `run.report_burn_in_months`. Runs ending during settling still produce time-series plots. Raw monthly, agent and event histories retain the complete trajectory for replay and audit.
 
 To rebuild a saved seed sweep’s reports from its histories, use `python scripts/refresh_seed_reports.py SWEEP_FOLDER`.
 

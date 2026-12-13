@@ -4,7 +4,7 @@ The standard city uses discounted operating cash flows to set rents and appraise
 
 ## Current renewal and reletting rule
 
-The owner sends a binding renewal quote one month before expiry. In the standard city, `renewal_pricing_rule = "vacancy_parity"`, `opening_horizon_months = 36`, and `renewal_discount = 0.05`. The renewal effective month starts the cash-flow comparison. The notice month's collections are common to both choices.
+Under vacancy resets, the replacement listing uses the owner's visible local asks and new-lease signing prices from both stabilized and unregulated units of comparable condition. Under perpetual stabilization, the price evidence comes from peers with the same protection. The owner sends a binding renewal quote one month before expiry. In the standard city, `renewal_pricing_rule = "vacancy_parity"`, `opening_horizon_months = 36`, and `renewal_discount = 0.05`. The renewal effective month starts the cash-flow comparison. The notice month's collections are common to both choices.
 
 The standard cash-flow rule is `pricing.cash_flow_rule = "tenancy_calendar"`. Let $v=(1+i)^{-1/12}$, where $i$ is the effective annual discount rate. For the opening or renewal under consideration, the expected discounted operating profit is
 

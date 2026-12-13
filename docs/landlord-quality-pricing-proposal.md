@@ -20,7 +20,7 @@ Each visible spell can supply three different observations.
 
 A six-round market-priced spell that signs in round six supplies one competing ask, one achieved rent, five unsuccessful trials and one success. A reservation closes exposure immediately. The cash-flow calendar starts rent at move-in. A withdrawal, unposted quote, renovation or continued occupancy supplies no search trial. An incumbent renewal supplies no open-market signing. For a spell already in progress at the start of the window, use its in-window observations and only certify a quick match if its actual marketing duration is known.
 
-Compare offers with the same tenant rent protection in the same neighborhood and policy run. A stabilized vacancy reset can supply an unrestricted opening price when its legal cap is slack. A binding capped deal supplies demand evidence at its offered terms. It cannot establish the unrestricted price of an upgrade. Count all visible competing vacancies when measuring local supply pressure, since households can consider both unit types.
+Within the owner's visible neighborhood sample, pool stabilized and unregulated asking prices and new-lease signings whenever the policy allows vacancy resets. Under perpetual caps, price each unit from peers with the same protection. A binding capped deal supplies demand evidence at its offered terms. It cannot establish the unrestricted price of an upgrade. Count all visible competing vacancies when measuring local supply pressure, since households can consider both unit types.
 
 ## 2. Two rent estimates on the same quality scale
 
@@ -77,7 +77,7 @@ w_j(q,p)=\exp\left[-\tfrac12\left(\frac{q_j-q}{1.0}\right)^2
 \tilde h(q,p)=\frac{8h_0(q,p)+\sum_j w_j(q,p)y_j}{8+\sum_j w_j(q,p)}.
 $$
 
-The eight prior rounds are a smoothing weight. Use visible local peer rounds from the last 12 completed months. For the subject's as-is forecast also use its own rounds at its current condition over the last 36 months, counting each round once. For an upgrade estimate target-condition demand solely from peers. For a legally capped peer round, give it zero weight above that cap, and use it at or below the cap only for like tenant protections.
+The eight prior rounds are a smoothing weight. Use visible local peer rounds with the subject's tenant protection from the last 12 completed months. For the subject's as-is forecast also use its own rounds at its current condition over the last 36 months, counting each round once. For an upgrade estimate target-condition demand solely from peers. For a legally capped peer round, give it zero weight above that cap, and use it at or below the cap only for like tenant protections.
 
 At a fixed condition, pool any increases in $\tilde h$ across ascending prices by weighted **decreasing** isotonic regression with weights $8+\sum_j w_j$. Call the resulting probability $h(q,p)$. Evaluate at the candidate prices, their scheduled markdowns, observed feasible price levels and the floor. Interpolate between knots in log price. Outside the fitted knots, continue the boundary log-odds with the owner's slope $-b_i$. Vacancy duration enters through exposure, the hazard and the cash-flow calendar. This proposal replaces the separate vacancy-age percentage adjustment to the reference ask.
 
@@ -105,7 +105,7 @@ $$
 
 For a renovation the existing comparison can also include the feasible pre-renovation ask. Evaluate every candidate at the **target** condition.
 
-**Proposed safeguard for thin markets.** For an intentional target $p>d$, count $m$ distinct comparable apartments within one quality point that secured a match within three exposed rounds, with an executed market-priced rent of at least $(d+p)/2$. Use observed, same-neighborhood, same-protection deals in the prior 12 months. The proposed candidate is
+**Proposed safeguard for thin markets.** For an intentional target $p>d$, count $m$ distinct comparable apartments within one quality point that secured a match within three exposed rounds, with an executed market-priced rent of at least $(d+p)/2$. Use the same visible neighborhood deals as the achieved-rent curve over the prior 12 months. The proposed candidate is
 
 $$
 p'=d+\frac{m}{m+2}(p-d)\quad(p>d),\qquad p'=p\quad(p\le d).

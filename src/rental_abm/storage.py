@@ -155,6 +155,7 @@ class RunStore:
                          "buyout_payments", "turnover_costs", "rent_assessment", "total_expenses", "net_income_after_expenses", "escrow", "unactivated_reserve_rights"])
         self.ensure_table("neighborhoods.csv", ["month", "neighborhood_id", "grid_x", "grid_y",
                          "base_desirability", "desirability", "income_adjustment", "mean_income",
+                         "condition_adjustment", "mean_condition",
                          "city_mean_income", "resident_count", "group_A_count", "group_B_count", "group_C_count", "group_D_count",
                          "group_A_share", "group_B_share", "group_C_share", "group_D_share", "apartment_count", "avg_rent"])
 

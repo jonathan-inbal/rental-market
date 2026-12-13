@@ -48,7 +48,7 @@ Use `--dry-run` to see the policies, coverages, seed, city size, dimensions and 
 Options include `--config` for the base TOML, `--units-per-landlord`, `--months`, `--seed`, `--save-dir`, `--scenarios`, `--workers`, `--immigration-rates`, and `--information-scores`. Passing a TOML uses its model settings, including its seed, just as in the comparison launcher. For the previous three-policy grid under the current model, pass `--scenarios free_market stabilized buyout_reset`. The sweep compares each run's archived resolved configuration with its requested settings before counting it as completed. Rates and
 information scores are supplied as fractions. Each policy gets a standard
 timestamped saved run inside its batch. The experiment's `summary.csv` records
-progress and results. Standard reporting uses months 121–360 inclusive under the default 120-month settling period. The `plots/` folder contains PNG and PDF figures for
+progress and results. Each policy's time series covers every recorded settlement month. Sweep summary statistics use months 121–360 inclusive under the default 120-month settling period. The `plots/` folder contains PNG and PDF figures for
 final mean occupied rent, final mean quality across all admitted rentals, units withdrawn
 at the end, cumulative household exits, and final minus first-reporting-month mean base
 income among residents. These charts show immigration rates on the x-axis
@@ -99,8 +99,12 @@ For a window of months, count completions within that window. Monthly and
 household ledgers show `housing_consumer_surplus` and `buyout_lump_sums_received`
 separately. The affordable-suburbs subtotal refers to housing valuation alone.
 
-Producer surplus equals gross rents minus renovation spending and completed
-buyout payments. Social surplus adds consumer and producer surplus over the reporting window,
+Producer surplus equals gross rents minus renovations of previously admitted units and completed
+buyout payments. The first conversion of a dormant reserve is a capital outlay outside this
+producer account. Landlords pay its full invoice and the cash-profit ledger deducts it.
+Later renovations of that same unit enter both accounts. Owner and monthly welfare ledgers
+identify the split in `reserve_conversion_costs` and `existing_stock_renovation_costs`.
+Social surplus adds consumer and producer surplus over the reporting window,
 using undiscounted housing flows and completed transfers. The tenant credit
 and owner debit cancel in that month's total. Operating
 costs, including any rent-based tax (default 0%), and the $500 buyout turnover fee enter

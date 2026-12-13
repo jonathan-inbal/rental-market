@@ -81,6 +81,38 @@ class NeighborhoodAndPreferenceTests(unittest.TestCase):
         self.assertAlmostEqual(initialized.city.neighborhoods["N1"].attributes["desirability"], 5+2*math.log(.5))
         self.assertAlmostEqual(initialized.city.neighborhoods["N9"].attributes["desirability"], 5+2*math.log(1.5))
 
+    def test_condition_uses_admitted_stock_even_without_residents(self):
+        sim = self.setup_city(neighborhood_condition_effect=.25, neighborhood_condition_reference=5.,
+                              neighborhood_income_feedback_after_matching=True)
+        city = sim.city
+        unit = city.apartments["A1"]
+        n = city.neighborhoods["N1"]
+        unit.quality = 6.
+        city.apartments["vacant"] = replace(unit, id="vacant", quality=8.)
+        city.apartments["withdrawn"] = replace(unit, id="withdrawn", quality=2., withdrawn=True)
+        project = replace(unit, id="project", quality=0., renovation_target=8.,
+                          reserve_stock=True, reserve_first_entry_month=0, renovation_end_month=8)
+        city.apartments["project"] = project
+        city.reserve_apartments["dormant"] = replace(project, id="dormant", reserve_first_entry_month=None,
+                                                     renovation_end_month=None, renovation_target=None)
+        sim._refresh_neighborhoods()
+        self.assertEqual((n.mean_condition, n.condition_adjustment), (4., -.25))
+        self.assertAlmostEqual(n.attributes["desirability"], 5 + math.log(.5) - .25)
+        self.assertIsNone(city.neighborhoods["N8"].mean_condition)
+        self.assertEqual(city.neighborhoods["N8"].condition_adjustment, 0.)
+
+        # An upgrade appears at actual completion. Occupancy affects the income term only.
+        project.quality = project.renovation_target
+        project.renovation_end_month = None
+        city.leases.clear()
+        sim._refresh_neighborhoods()
+        self.assertEqual(n.mean_condition, 6.)
+        self.assertEqual((n.income_adjustment, n.attributes["desirability"]), (0., 5.25))
+        self.assertEqual(sim.bundle("A1")[1]["desirability"], 5.25)
+        city.initialization_complete = False
+        sim._refresh_neighborhoods()
+        self.assertEqual(n.attributes["desirability"], 5.25)
+
     def test_uniform_income_growth_changes_neither_relative_desirability_nor_weights(self):
         s=self.setup_city()
         t=s.city.tenants['T3']
@@ -130,7 +162,8 @@ class NeighborhoodAndPreferenceTests(unittest.TestCase):
         self.assertEqual(s.city.neighborhoods['N1'].attributes['desirability'],5)
         t=s.city.tenants['T3']
         self.assertEqual(s.rules.utility.weights(t,1000),s.rules.utility.weights(t,10000))
-        for name in ('neighborhood_income_effect','income_preference_sensitivity'):
+        for name in ('neighborhood_income_effect','neighborhood_condition_effect',
+                     'neighborhood_condition_reference','income_preference_sensitivity'):
             for invalid in (-1,float('inf'),float('nan')):
                 with self.assertRaises(ValueError):config(**{name:invalid}).validate()
 

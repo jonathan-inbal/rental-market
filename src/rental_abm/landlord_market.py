@@ -9,6 +9,7 @@ import numpy as np
 
 from .information import information_rng, sample_size
 from .condition_pricing import ConditionMarket
+from .policies import make_policy
 
 
 class Observation(NamedTuple):
@@ -158,7 +159,7 @@ class MarketMonth:
         return {area: sorted(rows, key=lambda r: r.unit) for area, rows in vacant.items()}
 
     @classmethod
-    def from_city(cls, city, config, *, as_of=None, regulated=None):
+    def from_city(cls, city, config, *, as_of=None, regulated=None, cap_survives_turnover=None):
         t = city.month if as_of is None else as_of
         latest = {}
         # Both histories are chronological. Exclude this month's transactions.
@@ -186,9 +187,14 @@ class MarketMonth:
                    price_index=(1+config.economy.inflation_rate)**(city.month/12), pricing=p, history=history,
                    quality_range=(e.minimum_quality, e.maximum_quality or max(10., e.minimum_quality)))
         if p.quote_reference_rule == "condition_buckets":
-            if regulated is None:
-                regulated = lambda u: u.stabilized and config.run.scenario != "free_market"
-            market.condition = ConditionMarket(city, config, t, vacant, regulated)
+            if regulated is None or cap_survives_turnover is None:
+                policy = make_policy(config.run.scenario, e.annual_cap, e.review_interval)
+                if regulated is None:
+                    regulated = policy.regulated
+                if cap_survives_turnover is None:
+                    cap_survives_turnover = getattr(policy, "cap_survives_turnover", False)
+            market.condition = ConditionMarket(city, config, t, vacant, regulated,
+                                              cap_survives_turnover=cap_survives_turnover)
         return market
 
     def sample(self, role, owner, area, score):

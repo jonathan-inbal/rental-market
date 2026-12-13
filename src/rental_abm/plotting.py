@@ -7,7 +7,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator, PercentFormatter, StrMethodFormatter
 import pandas as pd
-from .report_window import burn_in_for_run, reported_months, window_surplus
+from .report_window import burn_in_for_run, window_surplus
 from .demographics import AGE_BANDS, GROUPS, age_band
 from .config import BUYOUT_RESET_SCENARIOS, FIXED_POLICY_SHARES
 from .stock_reporting import CONDITION_COHORTS, QUALITY_COUNTS, occupied_rent_by_quality, quality_statistics, renovation_activity
@@ -115,9 +115,9 @@ def save_figure(fig, output, source=None):
 
 def plot_run(run_dir):
     run_dir = Path(run_dir)
-    frame = reported_months(run_dir)
+    frame = pd.read_csv(run_dir / "monthly.csv")
     if frame.empty:
-        fig, axes = axes_for("Rental market over time", f"No completed months after the {burn_in_for_run(run_dir)}-month settling period")
+        fig, axes = axes_for("Rental market over time", "No recorded monthly observations")
         return finish(fig, axes, run_dir / "plots" / "rents")
     scenario = frame.scenario.iloc[0]
     fig, axes = axes_for("Rental market over time", NAMES.get(scenario, scenario))
@@ -316,7 +316,7 @@ def plot_surplus_comparison(run_dirs, output_dir, *, window=None):
 def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
     columns = ["market_rent", "avg_rent_stabilized", "avg_rent_unregulated", "avg_rent_overall"]
     run_dirs = list(run_dirs)
-    frames = [reported_months(p) for p in run_dirs]
+    frames = [pd.read_csv(Path(p) / "monthly.csv") for p in run_dirs]
     for path, frame in zip(run_dirs, frames):
         frame["policy_label"] = (quality_policy_label(frame.scenario.iat[0], Path(path), compact=True)
                                  if not frame.empty else "")
@@ -388,14 +388,13 @@ def plot_neighborhoods(run_dir):
     if not {"grid_x", "grid_y", "desirability", "mean_income"}.issubset(history):
         return None
     history = history.dropna(subset=["grid_x", "grid_y"])
-    history = history[history.month.gt(burn_in_for_run(run_dir))]
     if history.empty:
         return None
     first_month, last_month = history.month.min(), history.month.max()
     final = history.loc[history.month.eq(last_month)]
     panels = [history.loc[history.month.eq(first_month)].to_dict('records'), final.to_dict('records')]
     fig,axes=plt.subplots(2,2,figsize=(12,10),constrained_layout=True)
-    fig.suptitle('Neighborhood grid across the reporting period',fontsize=18,weight='bold')
+    fig.suptitle('Neighborhoods at the beginning and end of the run',fontsize=18,weight='bold')
     for row,(column,title,cmap_name) in enumerate([('desirability','Desirability','YlGnBu'),
                                                 ('mean_income','Mean resident monthly income','YlOrRd')]):
         values=[float(n[column]) for panel in panels for n in panel
@@ -486,13 +485,10 @@ def frame_grid(ax, positions):
 
 
 def plot_neighborhood_compositions(run_dir, output_dir=None, *, dimensions=("group", "age")):
-    """Read the first and last reported resident rosters once for both maps."""
+    """Use opening and final resident rosters, with a history fallback for archives."""
     run_dir = Path(run_dir)
-    burn = burn_in_for_run(run_dir)
-    if burn == 0:
-        paths = [run_dir / "initial_state.json", run_dir / "final_state.json"]
-        if not all(p.is_file() for p in paths):
-            return {}
+    paths = [run_dir / "initial_state.json", run_dir / "final_state.json"]
+    if all(p.is_file() for p in paths):
         states = [json.loads(p.read_text()) for p in paths]
         months = [state.get("month", 0) for state in states]
         panels = {d: [neighborhood_composition(state, d) for state in states] for d in dimensions}
@@ -500,8 +496,7 @@ def plot_neighborhood_compositions(run_dir, output_dir=None, *, dimensions=("gro
         history = run_dir / "neighborhoods.csv"
         if not history.exists():
             return {}
-        neighborhoods = pd.read_csv(history)
-        eligible = neighborhoods.loc[neighborhoods.month.gt(burn)]
+        eligible = pd.read_csv(history)
         if eligible.empty:
             return {}
         months = (eligible.month.min(), eligible.month.max())
@@ -702,6 +697,8 @@ def quality_history(frame, run_dir):
 
 
 def rent_quality_profile(frame, run_dir):
+    # This figure averages unit-months by condition, so it uses the summary window.
+    frame = frame.loc[frame.month.gt(burn_in_for_run(run_dir))]
     if frame.empty:
         return None
     profile = occupied_rent_by_quality(run_dir, frame.month)
@@ -1008,7 +1005,7 @@ def resident_income_history(run_dir, scenario):
             tenants = tenants.merge(units, how="left", on=["month", "apartment_id"], validate="many_to_one")
         else:
             tenants["regulated"] = None
-    return tenants.loc[tenants.month.gt(burn_in_for_run(run_dir))]
+    return tenants
 
 
 def plot_resident_income(frame, run_dir):

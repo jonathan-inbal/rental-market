@@ -2,7 +2,7 @@
 from dataclasses import asdict, replace
 from collections import Counter
 from heapq import merge, nsmallest
-from statistics import mean, median
+from statistics import fmean, mean, median
 import math
 import hashlib
 import traceback
@@ -356,6 +356,11 @@ class Simulation:
                            and (final_opening or city.initialization_complete or not economy.neighborhood_income_feedback_after_matching))
         resident_incomes = []
         incomes_by_neighborhood = {nid: [] for nid in city.neighborhoods}
+        conditions_by_neighborhood = {nid: [] for nid in city.neighborhoods}
+        # Admitted apartments stay part of the physical neighborhood through vacancies,
+        # withdrawal and construction. A project's target becomes visible at handover.
+        for unit in city.apartments.values():
+            conditions_by_neighborhood[unit.neighborhood_id].append(unit.quality)
         groups_by_neighborhood = {nid: dict.fromkeys(GROUPS, 0) for nid in city.neighborhoods}
         locations = {}
         for apartment_id, lease in city.leases.items():
@@ -391,15 +396,23 @@ class Simulation:
         for n in city.neighborhoods.values():
             incomes = incomes_by_neighborhood[n.id]
             n.mean_income = mean(incomes) if incomes else None
+            conditions = conditions_by_neighborhood[n.id]
+            n.mean_condition = fmean(conditions) if conditions else None
             n.resident_count = len(incomes)
             n.group_counts = groups_by_neighborhood[n.id]
             n.income_adjustment = 0.0
+            n.condition_adjustment = 0.0
             if n.base_desirability is not None:
                 if income_feedback and n.mean_income and reference_income and n.mean_income > 0 and reference_income > 0:
                     n.income_adjustment = economy.neighborhood_income_effect * math.log(n.mean_income/reference_income)
-                n.attributes["desirability"] = n.base_desirability + n.income_adjustment
+                if n.mean_condition is not None:
+                    n.condition_adjustment = economy.neighborhood_condition_effect * (
+                        n.mean_condition - economy.neighborhood_condition_reference)
+                n.attributes["desirability"] = n.base_desirability + n.income_adjustment + n.condition_adjustment
                 if emit:
                     self.emit("neighborhood_updated", neighborhood_id=n.id, mean_income=n.mean_income,
+                              mean_condition=n.mean_condition, condition_adjustment=n.condition_adjustment,
+                              income_adjustment=n.income_adjustment,
                               city_mean_income=city.current_mean_income, desirability=n.attributes["desirability"])
         if hasattr(self.rules.utility, "set_reference"):
             if economy.utility_quality_reference is not None:
@@ -2152,6 +2165,7 @@ class Simulation:
                 month=city.month, neighborhood_id=n.id, grid_x=n.grid_x, grid_y=n.grid_y,
                 base_desirability=n.base_desirability, desirability=n.attributes.get("desirability"),
                 income_adjustment=n.income_adjustment, mean_income=n.mean_income,
+                condition_adjustment=n.condition_adjustment, mean_condition=n.mean_condition,
                 city_mean_income=city.current_mean_income, resident_count=len(leases),
                 **{f"group_{g}_count": n.group_counts[g] for g in GROUPS},
                 **{f"group_{g}_share": n.group_counts[g]/n.resident_count if n.resident_count else None for g in GROUPS},

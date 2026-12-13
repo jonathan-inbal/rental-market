@@ -112,6 +112,8 @@ class EconomyConfig:
     immigration_rate: float = 0.005  # annual arrivals as a fraction of initial households
     outside_option_mode: str = "initial_average"
     neighborhood_income_effect: float = 1.0
+    neighborhood_condition_effect: float = 0.25
+    neighborhood_condition_reference: float = 5.0
     neighborhood_income_feedback_start_month: int = 0
     neighborhood_income_feedback_after_matching: bool = False
     income_reference_mode: str = "initial"
@@ -569,8 +571,11 @@ class Config:
             raise ValueError("outside_option_mode must be 'initial_average' or 'fixed'")
         if any(not math.isfinite(rate) or rate < 0 for rate in (e.inflation_rate, e.immigration_rate)):
             raise ValueError("inflation_rate and immigration_rate must be finite and nonnegative")
-        if any(not math.isfinite(v) or v < 0 for v in (e.neighborhood_income_effect, e.income_preference_sensitivity)):
-            raise ValueError("neighborhood_income_effect and income_preference_sensitivity must be finite and nonnegative")
+        for name in ("neighborhood_income_effect", "neighborhood_condition_effect",
+                     "neighborhood_condition_reference", "income_preference_sensitivity"):
+            value = getattr(e, name)
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be finite and nonnegative")
         if any(not math.isfinite(v) or v < 0 for v in (e.preference_noise_std, e.suburbs_affinity_std)):
             raise ValueError("preference_noise_std and suburbs_affinity_std must be finite and nonnegative")
         if e.suburbs_pricing_mode not in ("median_ratio","feedback"):
@@ -916,6 +921,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("immigration_rate", 0.0)
     raw["economy"].setdefault("outside_option_mode", "fixed")
     raw["economy"].setdefault("neighborhood_income_effect", 0.0)
+    raw["economy"].setdefault("neighborhood_condition_effect", 0.0)  # Income-only archived neighborhoods.
     raw["economy"].setdefault("income_reference_mode", "current")
     raw["economy"].setdefault("income_preference_sensitivity", 0.0)
     raw["economy"].setdefault("preference_noise_std", 0.0)

@@ -211,7 +211,7 @@ def policy_accounts():
     card(ax, x, 3.23, 4.03, 2.58, "Consumer surplus",
          "For each resident-month, find the city rent at which the household would be indifferent to the suburbs. If suburban rent is unaffordable, use the city affordability ceiling. Subtract actual rent and add completed buyout lump sums to recipients.", GREEN, size=12)
     card(ax, 9.77, 3.23, 4.03, 2.58, "Producer surplus",
-         "Sum rents collected minus renovation spending and buyout lump sums paid. The separate landlord cash-profit account also deducts operating costs (including the rent-based assessment) and turnover fees.", GOLD, size=12)
+         "Deduct renovations of admitted homes and completed buyouts from rent. Landlord cash profit also deducts first reserve conversions, operating costs and turnover fees.", GOLD, size=12)
     ax.plot([7.41, 7.41, 11.78, 11.78], [5.81, 6.05, 6.05, 5.81], color=LINE, lw=1.25)
     arrow(ax, [(9.60, 6.05), (9.60, 6.35)])
     card(ax, x, 6.35, w, 1.66, "Total social surplus = consumer surplus + producer surplus",

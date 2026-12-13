@@ -18,6 +18,7 @@ require_full_renovation_below_minimum = false # Legacy input city contains lease
 maintenance_cost_model = "affine"
 quality_utility_rule = "log_premium"
 neighborhood_attachment_max_bonus = 0.0 # Historical demonstration
+neighborhood_condition_effect = 0.0 # Historical demonstration uses an older physical condition scale.
 renewal_timing = "advance" # Historical demonstration
 renovation_horizon_months = 240 # legacy demonstration uses post-construction months
 suburbs_occupancy_base = "all_units"

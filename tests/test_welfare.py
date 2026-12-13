@@ -12,6 +12,37 @@ from rental_abm.welfare import save_welfare, zero_utility_willingness_to_pay
 
 
 class WelfareTests(unittest.TestCase):
+    def test_first_reserve_conversion_and_later_renovation_have_different_welfare_treatment(self):
+        cfg = config(months=2)
+        with TemporaryDirectory() as directory:
+            path = Path(directory)
+            pd.DataFrame(columns=["month", "tenant_id", "status", "rent", "utility_consumption", "utility", "alpha"]).to_csv(
+                path/"tenants.csv", index=False)
+            pd.DataFrame([
+                (1, "L", 200., 0., 118., 0., 0.), (1, "M", 100., 0., 15., 0., 0.),
+                (2, "L", 200., 0., 40., 0., 0.),
+            ], columns=["month", "landlord_id", "gross_rental_income", "operating_costs", "renovation_costs",
+                        "turnover_costs", "buyout_payments"]).to_csv(path/"landlords.csv", index=False)
+            reserve = dict(apartment_id="R", landlord_id="L")
+            events = [dict(event="reserve_activated", reason="renovation investment", month=1, **reserve),
+                      dict(event="renovation_started", cost=100., month=1, **reserve),
+                      dict(event="renovation_started", cost=18., month=1, apartment_id="A", landlord_id="L"),
+                      dict(event="renovation_started", cost=15., month=1, apartment_id="B", landlord_id="M"),
+                      dict(event="apartment_reentered", reason="renovation investment", month=2, **reserve),
+                      dict(event="renovation_started", cost=40., month=2, **reserve)]
+            (path/"events.jsonl").write_text("".join(json.dumps(e)+"\n" for e in events))
+            totals = save_welfare(path, cfg)
+            monthly = pd.read_csv(path/"monthly_surplus.csv")
+            self.assertEqual(monthly.reserve_conversion_costs.tolist(), [100., 0.])
+            self.assertEqual(monthly.existing_stock_renovation_costs.tolist(), [33., 40.])
+            self.assertEqual(totals["producer_surplus"], 427.)
+            self.assertEqual(totals["landlord_cash_profit"], 327.)
+            owners = pd.read_csv(path/"landlord_profit.csv").set_index("landlord_id")
+            self.assertEqual(owners.producer_surplus.to_dict(), {"L": 342., "M": 85.})
+            (path/"events.jsonl").write_text(json.dumps(events[0])+"\n")
+            with self.assertRaisesRegex(ValueError, "missing its renovation invoice"):
+                save_welfare(path, cfg)
+
     def test_inverse_recovers_the_zero_utility_rent(self):
         rent, income, alpha, spending = 1200., 4000., .35, 2.
         fixed_expenses = 300.

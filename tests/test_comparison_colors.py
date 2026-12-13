@@ -117,12 +117,14 @@ class ComparisonColorTests(unittest.TestCase):
                 run=root/scenario;run.mkdir();runs.append(run)
                 share = {'buyout_reset': 1., 'stabilized_full': 1., 'free_market': 0.}.get(scenario, .5)
                 (run / 'config_resolved.json').write_text(json.dumps({'run': {'initial_stabilized_share': share}}))
-                pd.DataFrame(dict(month=[121,122],scenario=[scenario]*2,market_rent=[1000,1100],
+                pd.DataFrame(dict(month=[1,122],scenario=[scenario]*2,market_rent=[1000,1100],
                     avg_rent_stabilized=[None,None] if scenario=='free_market' else [800,850],
                     avg_rent_unregulated=[None,None] if share == 1. else [1200,1250],
                     avg_rent_overall=[1000,1050])).to_csv(run/'monthly.csv',index=False)
             with patch('rental_abm.plotting.finish',side_effect=finish):
                 plot_comparison(runs,root/'plots')
+            history = pd.read_csv(root / 'plots/rent_comparison.csv')
+            self.assertTrue(all(months.tolist() == [1, 122] for _, months in history.groupby('scenario').month))
             self.assertTrue((root / 'plots/surplus_comparison.png').read_bytes().startswith(b'\x89PNG'))
             self.assertTrue((root / 'plots/surplus_comparison.pdf').read_bytes().startswith(b'%PDF'))
             archived = pd.read_csv(root / 'plots/surplus_comparison.csv')

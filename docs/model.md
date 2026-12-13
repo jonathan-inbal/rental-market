@@ -116,7 +116,7 @@ The earlier `log_premium` rule remains available for replay. Its quality contrib
 
 With no residents, neighborhood income feedback is neutral.
 
-## Spatial neighborhoods and current-income feedback
+## Neighborhood desirability
 
 Generated neighborhoods occupy square cells. The default nine cells are row-major
 on x,y in {0,1,2}; N5=(1,1) is the central job location; every neighborhood has base Bn=5. The initial
@@ -124,13 +124,13 @@ reference rent is max_reference_rent for the center and min_reference_rent in th
 periphery. Arbitrary smaller generated layouts remain supported for fixtures.
 The grid defines the commute network described below.
 
-Let Y_n(t) be the mean total income of current resident households in n. Then:
+Let Y_n(t) be mean monthly income among residents and Q_n(t) the mean current physical condition of admitted apartments in neighborhood n.
 
-    D_n(t) = B_n + beta*log(Y_n(t)/Y_ref(t))
+    D_n(t) = B_n + beta*log(Y_n(t)/Y_ref(t)) + k*(Q_n(t) - Q_ref)
 
-beta = neighborhood_income_effect, 2 in the active baseline. An empty cell has zero adjustment,
-not zero income in the logarithm. Empty cities also have neutral adjustment.
-Only active leases enter means: immigrants enter the statistic after successful
+The standard settings are `neighborhood_income_effect = 2`, `neighborhood_condition_effect = 0.25` and `neighborhood_condition_reference = 5`.
+An average condition of 7 adds 0.50 points. Every original rental and admitted reserve counts once at its present condition, including vacant, withdrawn and renovating stock. A dormant reserve enters the mean at admission and its completed condition enters at handover. With no admitted units the condition contribution is zero. With no residents the income contribution is zero.
+The income mean uses resident households on active leases. Immigrants enter the statistic after successful
 entry, and emigrants leave it. Landlord income is excluded. A uniform increase
 in incomes changes the adjustment relative to the opening reference if incomes
 grow faster than the price index.
@@ -139,13 +139,7 @@ Snapshots refresh after due relocations/income changes before monthly decisions,
 and again after the monthly search pool for realized utilities and saved state.
 They do not update after each individual tenant within the same queue. Initial
 clearing refreshes between rounds. In the active baseline,
-`neighborhood_income_feedback_after_matching = true` holds desirability at
-its base during initial matching. With `neighborhood_income_feedback_start_month
-= 0`, the settled residents' incomes then determine the saved month-zero
-desirability and all subsequent adjustments. Outside benchmark attributes remain the frozen
-initial benchmark from the earlier specification. neighborhoods.csv and initial/
-final state snapshots preserve geometry, base scores, income adjustments and means;
-plots/neighborhoods.png and PDF show initial/final maps.
+`neighborhood_income_feedback_after_matching = true` delays the income contribution until the opening population has matched. Initial renters can already observe the physical condition of the neighborhood. With `neighborhood_income_feedback_start_month = 0`, the saved month-zero score uses both contributions. The suburban benchmark retains its opening attributes. `neighborhoods.csv` and the state snapshots record both means, both adjustments and the resulting score. The beginning and ending maps appear in `plots/neighborhoods.png` and its PDF.
 
 `plots/neighborhood_composition.png` and PDF show starting and final group A–D
 composition as pies in the same grid cells, with fixed group colors and resident
@@ -159,6 +153,8 @@ The second map, `neighborhood_age_composition`, uses the adult age bands with ag
 evaluated at each snapshot, including for households entering after month zero.
 
 ## Longitudinal reporting
+
+Time-series figures and their source tables use the complete recorded monthly history, starting at month 1 for standard settlement data. Neighborhood maps include the opening allocation at month 0. Summary figures such as cumulative surplus by policy and mean rent by condition use the configured reporting window.
 
 The standard histories `apartments.csv`, `tenants.csv`, `landlords.csv`, and
 `neighborhoods.csv` start at the completed month-zero allocation. Later records
@@ -436,7 +432,7 @@ means use current end-of-month leases; the denominator is occupied units in the 
 status. Initial leases are stocks at month zero and never enter the new-lease series.
 `new_lease_stabilized_rent` and `new_lease_unregulated_rent` are also saved separately.
 
-Monthly `operating_profit` is rent receipts less active rental upkeep, applicable rent-based tax and the withdrawn-unit carrying charge. The apartment history records `last_charged_rent`, `fixed_upkeep_paid` and `rent_tax_paid`. Its `operating_cost` column gives the nominal bill for an active rental. Custom apartment inputs can supply prior paid rent in `last_charged_rent`. A blank field indicates no prior charge. The existing `maintenance_paid` column is the sum of the latter two. Unit and owner histories identify carrying charges in `withdrawn_cost_paid` and `withdrawn_costs`. `profit_after_buyouts` deducts completed settlements and turnover charges. `profit_after_investment` also deducts renovation spending. Escrow commitments affect available cash before settlement. The headline welfare producer account deducts renovation spending and completed buyouts from rent. The headline account excludes ordinary upkeep, withdrawal carrying costs and turnover charges. Use the operating ledger to assess a landlord’s rental forecast. [Accounts and units](landlord-profit.md#forecast-versus-realized-operating-profit)
+Monthly `operating_profit` is rent receipts less active rental upkeep, applicable rent-based tax and the withdrawn-unit carrying charge. The apartment history records `last_charged_rent`, `fixed_upkeep_paid` and `rent_tax_paid`. Its `operating_cost` column gives the nominal bill for an active rental. Custom apartment inputs can supply prior paid rent in `last_charged_rent`. A blank field indicates no prior charge. The existing `maintenance_paid` column is the sum of the latter two. Unit and owner histories identify carrying charges in `withdrawn_cost_paid` and `withdrawn_costs`. `profit_after_buyouts` deducts completed settlements and turnover charges. `profit_after_investment` also deducts renovation spending. Escrow commitments affect available cash before settlement. The headline welfare producer account deducts renovations of previously admitted units and completed buyouts from rent. The initial conversion of each dormant reserve enters landlord cash profit only. The headline account excludes ordinary upkeep, withdrawal carrying costs and turnover charges. Use the operating ledger to assess a landlord’s rental forecast. [Accounts and units](landlord-profit.md#forecast-versus-realized-operating-profit)
 
 Tenant logs contain realized consumption, utility, post-spending continuation value,
 and its change from the household's initial value (arrival baseline for entrants).

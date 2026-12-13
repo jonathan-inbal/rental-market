@@ -29,8 +29,9 @@
   override annual potential immigration and both roles' information scores.
   It shares one opening city per score across all rates and policies, and
   uses a single worker budget across the grid. `--dry-run` previews the sweep.
-- Standard outcome reporting excludes the first 120 settlement months. Apply
-  `run.report_burn_in_months` to tables, plots, welfare and calibration. Retain
+- Plot time series from the first recorded month through the last. Show the
+  opening and final populations on neighborhood maps. Apply the standard 120-month
+  `run.report_burn_in_months` to period statistics, welfare totals and calibration. Retain
   complete raw agent and monthly histories and separately labeled initialization diagnostics.
 - Diagnose initialization defects separately from endogenous market adjustments.
   Do not disable migration, price adjustment or other model mechanisms merely to
@@ -57,7 +58,7 @@
   adaptive match hazard, a first signed term and a new retention decision at each subsequent expiry. Withdrawn units cost $100 per month, never-admitted rights cost zero and fixed upkeep is suspended throughout renovation and resumes at handover. Renewals
   offer 95% of the lower of the equivalent rent from reletting and the
   replacement ask, with a current-rent floor and a legal ceiling. Vacant asks are
-  capped at 120% of the observed local condition-specific asking reference. Group uncapped public asks and achieved new-lease rents by actual peer condition and apply count-weighted monotone fits to grade medians. Compare feasible quotes on the 36-month calendar. Infeasible vacancies accumulate vacant
+  capped at 120% of the observed local condition-specific asking reference. Group uncapped public asks and achieved new-lease rents by actual peer condition and apply count-weighted monotone fits to grade medians. When the policy allows vacancy resets, pool both unit types for asking and achieved price curves. Under perpetual stabilization, use the subject's protection class. Match outcomes and retention remain specific to the tenant protection offered. Compare feasible quotes on the 36-month calendar. Infeasible vacancies accumulate vacant
   months without an offer. At each new listing, sample the public ask uniformly within ±5% of the feasible target and within its floor and cap (`pricing.opening_listing_error_rate`). The draw is fixed for that vacancy spell. At month zero, anchor the target to twice the original stock’s mean fixed upkeep and add $50 per condition point relative to the original stock’s mean condition. Original
   units draw a reservation profit of 10–40% of fixed upkeep. Reserve units start at
   condition 0 with zero dormant value. Their supply decision compares a funded full renovation with leaving the unit dormant at $0. Below condition 1, a full renovation must finish before listing. Original units retain their reservation-profit rule. Hold the opening ask for six rounds,

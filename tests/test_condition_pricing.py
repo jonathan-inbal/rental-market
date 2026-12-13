@@ -109,6 +109,36 @@ class ConditionPricingTests(unittest.TestCase):
         self.assertEqual(self.market(6).peers("L","N",1.,"subject").deals.medians,(1390.,))
         self.assertEqual(self.market(6).peers("L","N",1.,"subject").deals.grades,(7,))
 
+    def test_vacancy_reset_pools_visible_price_evidence_both_ways(self):
+        protected_subject = self.unit("protected_subject", 5., "L", protected=True)
+        for uid, protected, rent in (("open", False, 1000.), ("reset", True, 2000.)):
+            peer = self.unit(uid, 5., protected=protected)
+            peer.last_rent = 2300.  # The observed asks are feasible under either vacancy law.
+            self.post(peer, 1, rent + 100, 1, False)
+            self.post(peer, 2, rent, 1, True)
+            self.city.rental_history.append(RentalRecord(
+                2, "T", uid, "N", rent, 5., protected, listing_spell_start=1, uncapped_agreement=True))
+
+        for scenario in ("buyout_reset_half", "buyout_reset", "vacancy_reset", "stabilized", "stabilized_full"):
+            self.cfg = replace(self.cfg, run=replace(self.cfg.run, scenario=scenario))
+            self.policy = make_policy(scenario, 0.)
+            appraisal = self.appraisal(3)
+            for subject, same_rent in ((self.subject, 1000.), (protected_subject, 2000.)):
+                with self.subTest(scenario=scenario, subject=subject.id):
+                    expected = same_rent if self.policy.cap_survives_turnover else 1500.
+                    forecast = appraisal.forecast(subject)
+                    self.assertEqual(forecast.condition_audit["condition_ask"], expected)
+                    self.assertEqual(forecast.condition_audit["condition_deal"], expected)
+                    self.assertEqual(forecast.cap_reference[0], expected)
+                    market = appraisal.market.condition
+                    peers = market.peers("L", "N", 1., subject.id)
+                    self.assertEqual(len(peers.agreements), 1 if self.policy.cap_survives_turnover else 2)
+                    self.assertEqual({r.apartment_id for r in peers.rounds},
+                                     {"reset"} if subject.stabilized else {"open"})
+                    self.assertFalse(market.peers("L", "N", 0., subject.id).agreements)
+            self.assertEqual(self.policy.maximum_legal_rent(protected_subject, 3, new_lease=False),
+                             protected_subject.last_rent)
+
     def test_caps_cold_start_and_private_subject_fallback(self):
         u = self.unit("protected",5.,protected=True)
         self.post(u,1,1000.,1,True,True)

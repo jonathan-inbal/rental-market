@@ -71,8 +71,9 @@ class Comparables:
 
 class ConditionMarket:
     """A frozen monthly information set shared across alternatives and target qualities."""
-    def __init__(self, city, config, month, vacant, regulated):
+    def __init__(self, city, config, month, vacant, regulated, *, cap_survives_turnover):
         self.pricing, self.seed, self.month = config.pricing, config.run.seed, month
+        self.cap_survives_turnover = cap_survives_turnover
         self.slope = config.run.initial_rent_condition_premium
         self.multiplier = config.run.initial_rent_maintenance_multiplier
         self.units = {u.id: (u.owner_id, u.neighborhood_id, regulated(u)) for u in city.physical_units()}
@@ -192,11 +193,15 @@ class ConditionMarket:
         key = owner, area, score, protected, subject if subject in self.subjects else None
         if key not in self.comps:
             visible, _ = self.sample(owner, area, score)
-            selected = [s for s in visible if s.unit != subject and s.protected == protected]
-            deals = tuple((s.unit, *s.deal) for s in selected if s.deal)
-            self.comps[key] = Comparables(GradeCurve.fit(s.ask for s in selected if s.ask),
+            peers = [s for s in visible if s.unit != subject]
+            same_protection = [s for s in peers if s.protected == protected]
+            # A vacancy reset permits both unit types to discover the same market rent.
+            # Match rates can still differ because protection matters to the incoming tenant.
+            prices = same_protection if self.cap_survives_turnover else peers
+            deals = tuple((s.unit, *s.deal) for s in prices if s.deal)
+            self.comps[key] = Comparables(GradeCurve.fit(s.ask for s in prices if s.ask),
                 GradeCurve.fit((q, rent) for _, q, rent, _ in deals), deals,
-                tuple(r for s in selected for r in s.trials))
+                tuple(r for s in same_protection for r in s.trials))
         return self.comps[key]
 
     def references(self, owner, area, score, subject, q):

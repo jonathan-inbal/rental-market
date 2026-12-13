@@ -25,7 +25,7 @@ from rental_abm.welfare import save_welfare
 def refresh_run(path):
     config = load_saved_config(path)
     if config.components.consumption == "income_budget" and config.components.utility in ("log_housing", "income_sensitive"):
-        totals = save_welfare(path, config, write_monthly=not (path / "monthly_surplus.csv").is_file())
+        totals = save_welfare(path, config)
         write_json(path / "welfare_totals.json", totals)
     if config.economy.utility_quality_reference is not None:
         save_calibration(path)

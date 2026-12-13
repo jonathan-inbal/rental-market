@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 
-PRODUCER_SURPLUS_BASIS = "rent less renovations and buyout payments"
+PRODUCER_SURPLUS_BASIS = "rent less renovations of admitted stock and completed buyout payments"
 
 
 def period_welfare_totals(monthly):
@@ -33,11 +33,12 @@ def willingness_to_pay(rent, consumption, utility, reservation_utility, alpha, s
     return rent - consumption * np.expm1((reservation_utility - utility) / coefficient)
 
 
-def completed_buyout_receipts(run_dir, owner_payments):
-    """Match each completed transfer to its recipient, including departures."""
-    fields = ["month", "tenant_id", "buyout_lump_sums_received"]
+def welfare_transactions(run_dir):
+    """Read actual completions and match first-admission projects to their invoices."""
     path = run_dir / "events.jsonl"
     transfers = []
+    admissions = set()
+    invoices = {}
     if path.exists():
         with path.open(encoding="utf-8") as events:
             for line in events:
@@ -45,6 +46,32 @@ def completed_buyout_receipts(run_dir, owner_payments):
                     event = json.loads(line)
                     if event["event"] == "buyout_completed":
                         transfers.append((event["month"], event["tenant_id"], event["payment"]))
+                elif '"reserve_activated"' in line or '"renovation_started"' in line:
+                    event = json.loads(line)
+                    if event["event"] == "reserve_activated" and event.get("reason") == "renovation investment":
+                        admissions.add((event["month"], event["landlord_id"], event["apartment_id"]))
+                    elif event["event"] == "renovation_started":
+                        key = (event["month"], event["landlord_id"], event["apartment_id"])
+                        if key in invoices:
+                            raise ValueError(f"Duplicate renovation invoice for {key}")
+                        invoices[key] = event["cost"]
+    elif (run_dir / "monthly.csv").exists():
+        monthly = pd.read_csv(run_dir / "monthly.csv", usecols=lambda c: c == "reserve_activations")
+        if "reserve_activations" in monthly and monthly.reserve_activations.sum():
+            raise ValueError("Reserve admissions require their transaction history for welfare reporting")
+    if not admissions.issubset(invoices):
+        raise ValueError("Reserve conversion is missing its renovation invoice")
+    outlays = [(m, owner, invoices[m, owner, unit]) for m, owner, unit in sorted(admissions)]
+    costs = pd.DataFrame(outlays, columns=["month", "landlord_id", "reserve_conversion_costs"]).astype(
+        {"month": int, "landlord_id": str, "reserve_conversion_costs": float})
+    return transfers, costs.groupby(["month", "landlord_id"]).reserve_conversion_costs.sum()
+
+
+def completed_buyout_receipts(run_dir, owner_payments, *, transfers=None):
+    """Match each completed transfer to its recipient, including departures."""
+    if transfers is None:
+        transfers, _ = welfare_transactions(run_dir)
+    fields = ["month", "tenant_id", "buyout_lump_sums_received"]
     receipts = pd.DataFrame(transfers, columns=fields).astype(
         {"month": int, "tenant_id": str, "buyout_lump_sums_received": float})
     amounts = receipts.buyout_lump_sums_received
@@ -105,7 +132,17 @@ def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
     owner_amounts.extend(name for name in ("rent_assessment","withdrawn_costs") if name in columns)
     owners = pd.read_csv(run_dir / "landlords.csv", usecols=["month", "landlord_id", *owner_amounts],
                          dtype={"landlord_id": str})
-    owners["producer_surplus"] = owners.gross_rental_income - owners.renovation_costs - owners.buyout_payments
+    transfers, conversions = welfare_transactions(run_dir)
+    owner_keys = ["month", "landlord_id"]
+    if not conversions.index.isin(owners.set_index(owner_keys).index).all():
+        raise ValueError("Reserve conversion is missing its owner settlement")
+    owners = owners.join(conversions, on=owner_keys, validate="one_to_one")
+    owners["reserve_conversion_costs"] = owners.reserve_conversion_costs.fillna(0.)
+    owners["existing_stock_renovation_costs"] = owners.renovation_costs - owners.reserve_conversion_costs
+    if (owners[["reserve_conversion_costs", "existing_stock_renovation_costs"]] < -1e-7).any().any():
+        raise ValueError("Reserve conversion invoices do not reconcile with owner renovation spending")
+    owner_amounts.extend(["reserve_conversion_costs", "existing_stock_renovation_costs"])
+    owners["producer_surplus"] = owners.gross_rental_income - owners.existing_stock_renovation_costs - owners.buyout_payments
     owners["landlord_profit"] = (owners.gross_rental_income - owners.operating_costs
                                  - owners.renovation_costs - owners.turnover_costs)
     owners["landlord_cash_profit"] = owners.landlord_profit - owners.buyout_payments
@@ -119,7 +156,7 @@ def save_welfare(run_dir, config, *, output_dir=None, write_monthly=True):
     accounts["resident_months"] = 1
     transfer_fields = []
     if config.economy.buyout_surplus_accounting == "lump_sum_at_completion":
-        receipts = completed_buyout_receipts(run_dir, owners.groupby("month").buyout_payments.sum())
+        receipts = completed_buyout_receipts(run_dir, owners.groupby("month").buyout_payments.sum(), transfers=transfers)
         if not receipts.month.isin(months).all():
             raise ValueError("Completed buyout outside the settlement horizon")
         accounts = residents.merge(receipts, on=["month", "tenant_id"], how="outer", validate="one_to_one")

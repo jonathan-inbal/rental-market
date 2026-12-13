@@ -197,6 +197,8 @@ class Neighborhood:
     income_adjustment: float = 0.0
     group_counts: dict[str, int] = field(default_factory=dict)
     resident_count: int = 0
+    mean_condition: float | None = None
+    condition_adjustment: float = 0.0
 
 
 @dataclass
