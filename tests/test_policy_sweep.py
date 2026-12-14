@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import run_experiments as comparison
 import run_parametric_study as study
 import run_policy_sweep as sweep
+import run_welfare_surface as surface
 
 
 def opening_fixture(cfg):
@@ -68,6 +69,25 @@ def record_batch_inputs(paths, folder, window):
 
 
 class PolicySweepTests(unittest.TestCase):
+    def test_single_policy_surface_defaults_and_overrides(self):
+        with TemporaryDirectory() as root, patch.object(sweep, "available_cpus", return_value=10), \
+                patch.object(sweep, "Simulation", side_effect=AssertionError("preview initialized a city")):
+            for flags, expected in [
+                ([], ["30 runs", "1 × 6 × 5", "10 workers", "360 months | seed 73129",
+                      "Policies: buyout_reset (100%)", "3%, 5%, 7%, 9%, 11%, 13%",
+                      "20%, 40%, 60%, 80%, 100%", "months 121–360"]),
+                (["--scenario", "free_market", "--immigration-rates", ".03", ".09",
+                  "--information-scores", ".2", ".6", "--surplus-window", "241", "360"],
+                 ["4 runs", "Policies: free_market (0%)", "months 241–360"]),
+            ]:
+                output = StringIO()
+                with patch.object(sys, "argv", ["surface", "--dry-run", "--save-dir", root, *flags]), \
+                        redirect_stdout(output):
+                    surface.main()
+                for part in expected:
+                    self.assertIn(part, output.getvalue())
+            self.assertEqual(list(Path(root).iterdir()), [])
+
     def test_parametric_study_previews_requested_grid_and_accepts_overrides(self):
         cases = [
             ([], ("60 runs", "10 workers", "900 opening rentals | 900 reserve units",

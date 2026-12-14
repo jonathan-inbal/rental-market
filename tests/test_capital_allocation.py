@@ -13,7 +13,9 @@ from rental_abm.capital_allocation import CapitalProject, ConditionalSearch, fun
 from rental_abm.config import load_config, load_saved_config
 from rental_abm.entities import Lease, PendingBuyout, Tenant
 from rental_abm.investment import BuyoutUse, DiscountedInvestment, buyout_uses
+from rental_abm.listing_outcomes import settle_listing_round
 from rental_abm.renovations import Project, RenovationOption
+from rental_abm.suburbs_pricing import listing_reference
 from rental_abm.transactions import TransactionError
 from test_shared_landlord_profit import fixture
 
@@ -207,6 +209,13 @@ class CapitalAllocationTests(unittest.TestCase):
             sim._clear_capital_and_housing(set(), notice_mode=True)
         events = [e["event"] for e in sim.events]
         self.assertLess(events.index("listing_priced"), events.index("capital_project_funded"))
+        # Search cannot use the home under construction. The ask was public
+        # and remains observable, with the match outcome censored.
+        settle_listing_round(sim.city)
+        posted = sim.city.posted_rents[sim.city.month]["vacant"]
+        self.assertIsNone(posted.matched)
+        self.assertEqual(listing_reference(sim.city, 12, 0.)[0], posted.rent)
+        self.assertNotIn(sim.city.apartments["vacant"], sim.city.available())
         self.assertNotIn("buyout_offered", events)
         self.assertEqual(sim.city.landlords["L"].cash, 10000.)
         self.assertEqual(sim.city.leases["A"].next_review_month, sim.city.month + 12)

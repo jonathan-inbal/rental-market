@@ -2,6 +2,7 @@
 import numpy as np
 
 from ._metal_welfare import spending_hint
+from .decisions.income_paths import IncomePeriod, income_breakpoints
 from .decisions.utility import centered_quality, quality_center
 
 
@@ -40,13 +41,13 @@ def _bisect(terms, goal, low, high, rounds):
     return low, high
 
 
-def _hint_bracket(terms, goal, high, hint, rounds):
+def _hint_bracket(terms, goal, start, high, hint, rounds):
     hint = np.asarray(hint, dtype=float)
     k, amenity, _, commute, reference, exponent, sensitivity, expenses, rent = terms[:9]
     quality, _, lower, upper, _, weight, softness = terms[9:]
     # On these rows, c * dU/dc is bounded below by the left-hand margin.
     # A rent/expense offset only reduces the negative income derivatives.
-    eligible = ((reference > 0) & (rent >= 0) & (expenses >= 0) & (exponent >= 0)
+    eligible = ((start == 0) & (reference > 0) & (rent >= 0) & (expenses >= 0) & (exponent >= 0)
                 & (amenity >= 0) & (commute >= 0) & (sensitivity >= 0) & (weight >= 0)
                 & (quality + softness > 0) & np.isfinite(hint) & (hint > 0))
     with np.errstate(divide="ignore", invalid="ignore", over="ignore", under="ignore"):
@@ -77,35 +78,98 @@ def _hint_bracket(terms, goal, high, hint, rounds):
         # gets every original double-precision decision for the skipped rounds.
         redo = ~valid
         subset = tuple(field[redo] for field in terms)
-        low[redo], top[redo] = _bisect(subset, goal[redo], np.zeros(redo.sum()), high[redo], rounds)
+        low[redo], top[redo] = _bisect(subset, goal[redo], start[redo], high[redo], rounds)
     return low, top
+
+
+def _income_brackets(terms, goal, spending, actual, high):
+    """Keep the first crossing in the direction of compensation from actual income.
+
+    When actual utility is higher, lower income until that advantage disappears.
+    When lower, add income until the target is first reached. This makes an
+    identical policy worth zero even when several incomes give the same utility.
+    """
+    k, amenity, _, commute, ref, exponent, sensitivity, expenses, rent = terms[:9]
+    q, intercept, lower, upper, knot, weight, softness = terms[9:]
+    low = np.zeros_like(high)
+    bills = rent + expenses
+    # Lower bound on dU/d log(income) over the entire spending bracket.
+    z = sensitivity * (high + bills) / ref
+    margin = (k * (1 + bills/high) + amenity * exponent * (bills/ref)**exponent
+              - commute * z/(1+z) - weight * np.maximum(lower, upper)/(q+softness))
+    uncertain = np.flatnonzero((margin <= 0.) & (actual != goal))
+    if not len(uncertain):
+        return low, high
+    # Solve only these rows piecewise. Evaluate all interior endpoints in one
+    # array call using exactly the same utility as the final bisection.
+    rows, points = [], []
+    for i in uncertain:
+        raising = actual[i] < goal[i]
+        if raising:
+            low[i] = spending[i]
+        period = IncomePeriod(bills[i], bills[i], k[i], ref[i], amenity[i], exponent[i],
+                              commute[i], sensitivity[i]/ref[i], intercept[i], lower[i],
+                              upper[i], knot[i], weight[i]/(q[i]+softness[i]))
+        cuts = income_breakpoints((period,), low[i], high[i], 1.e-10)
+        rows.extend([i] * len(cuts))
+        points.extend(cuts if raising else reversed(cuts))
+    if points:
+        values = _utility(tuple(field[rows] for field in terms), np.asarray(points))
+        for i, x, u in zip(rows, points, values):
+            if low[i] < x < high[i]:
+                if u == goal[i]:
+                    low[i] = high[i] = x
+                elif u < goal[i]:
+                    low[i] = x
+                else:
+                    high[i] = x
+    return low, high
 
 
 def _solve_batch(terms, goal, initial_high):
     high = initial_high.copy()
-    low = np.zeros_like(high)
+    actual = _utility(terms, high)
+    if np.array_equal(actual, goal):
+        return high
+    short = actual < goal
     for _ in range(100):
-        short = _utility(terms, high) < goal
         if not short.any():
             break
         high[short] *= 2
+        short = _utility(terms, high) < goal
     else:
         raise ValueError("Could not bracket the income-equivalent comparison")
     rounds = 64
+    low = np.zeros_like(high)
     if len(terms) > 9:
+        low, high = _income_brackets(terms, goal, initial_high, actual, high)
         hint = spending_hint(terms, high, goal)
         if hint is not None:
             prefix = 32
-            bracket = _hint_bracket(terms, goal, high, hint, prefix)
+            bracket = _hint_bracket(terms, goal, low, high, hint, prefix)
             if bracket is not None:
                 low, high = bracket
                 rounds -= prefix
     low, high = _bisect(terms, goal, low, high, rounds)
-    return (low+high)/2
+    result = (low+high)/2
+    # For a very small spending weight the crossing can be many orders
+    # of magnitude below one cent. Finish those brackets in log dollars.
+    tiny = high-low > 1.e-12 * high
+    if tiny.any():
+        subset = tuple(field[tiny] for field in terms)
+        target = goal[tiny]
+        a = np.log(np.maximum(low[tiny], np.nextafter(0., 1.)))
+        b = np.log(high[tiny])
+        for _ in range(56):
+            mid = (a+b)/2
+            short = _utility(subset, np.exp(mid)) < target
+            a, b = np.where(short, mid, a), np.where(short, b, mid)
+        result[tiny] = np.exp((a+b)/2)
+    return np.where(actual == goal, initial_high, result)
 
 
 def spending_for_utility(terms, goal, initial_high):
-    """Invert the recorded bundle utility at the reference policy's utility."""
+    """Start from actual positive spending and invert at the reference utility."""
     if len(goal) <= _ROWS_PER_BATCH:
         return _solve_batch(terms, goal, initial_high)
     spending = np.empty_like(initial_high)

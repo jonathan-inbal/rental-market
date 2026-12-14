@@ -143,14 +143,67 @@ def lease_path(rents, base, floor, first_index, later_index, model, *,
     d,initial,mature = calendar(horizon,rounds,term,v)
     prices = _scheduled_calendar(rents,floor,markdown,hold,d,age=age,milestones=milestones)
     h = hazards(prices,base,first_index,later_index,model,age,d,price_index,demand)
+    return _first_match_path(prices, h, d, initial, mature, deadline)
+
+
+def _first_match_path(prices, h, d, initial, mature, deadline):
+    """A withdrawal censors only paths that have not already matched."""
+    rounds = len(d)
     if isinstance(deadline,np.ndarray):
         h = np.where(d < deadline,h,0.)
     survival = np.cumprod(1-h,axis=0)
     before = np.ones_like(h)
     before[1:] = survival[:-1]
-    zeros = np.zeros_like(rents,dtype=float)
+    zeros = np.zeros(prices.shape[1], dtype=float)
     return LeasePath(before*h,prices,initial,mature,survival[-1] if rounds else 1.+zeros,
                      h[0] if rounds else zeros,h[1] if rounds>1 else zeros,survival)
+
+
+def _geometric_wait(probability):
+    """Expected failures before the first success at a constant monthly hazard."""
+    return np.divide(1.-probability, probability, out=np.full_like(probability, np.inf, dtype=float),
+                     where=probability > 0)
+
+
+def _unpaid_wait(h, reserved):
+    survival = np.cumprod(1-h, axis=0)
+    tail = np.divide(survival[-1]*(1-h[-1]),h[-1],out=np.where(survival[-1]>0,np.inf,0.),where=h[-1]>0)
+    return survival.sum(axis=0) + tail + reserved
+
+
+def _changing_deadlines(h, first, window, limit, reserved):
+    """Review each still-vacant path. Hold the last known hazard flat past the window.
+
+    Each change affects at most 'window' review dates. At other dates the
+    geometric formula is exact, even over a twenty-year project.
+    """
+    n = len(h)
+    if first >= n:
+        return n
+    rates = h[first:]
+    waits = _geometric_wait(rates)
+    changes = np.nonzero(np.any(rates[1:] != rates[:-1], axis=1))[0] + 1
+    for change in changes:
+        start = max(0, change-window+1)
+        if start == change:
+            continue
+        # Work back from the next change. A run of k identical trials
+        # contributes sum(f**j for j=1..k), with f**k reaching the next run.
+        previous = rates[start:change]
+        if np.all(previous == previous[-1]) and np.all(rates[change:change+window-1] == rates[change]):
+            survive = np.cumprod(1.-previous, axis=0)
+            failures = np.cumsum(survive, axis=0)[::-1]
+            waits[start:change] = failures + np.multiply(
+                survive[::-1], _geometric_wait(rates[change]), out=np.zeros_like(survive), where=survive[::-1]>0)
+        else:
+            # Multiple changes inside a single lookahead (short wear intervals).
+            for t in range(start, change):
+                waits[t] = _unpaid_wait(rates[t:t+window], 0.)
+    stops = exceeds_wait_limit(waits+reserved, limit)
+    if not stops.any():
+        return n
+    deadlines = np.where(stops.any(axis=0), first+np.argmax(stops, axis=0), n)
+    return int(deadlines[0]) if np.all(deadlines == deadlines[0]) else deadlines
 
 
 @dataclass(frozen=True)
@@ -299,23 +352,69 @@ class RentForecast:
             return horizon
         return min(horizon, max(0,self.pricing.vacancy_deadline_months-age))
 
+    def _changing_listing(self, rents, age, rounds, delay):
+        """Reprice an unsigned listing at scheduled wear dates, preserving spell age.
+
+        The pricing date of an upgrade is its handover. An expiry can instead
+        release an existing home after a short delay, during which wear continues.
+        Reuse the condition calendar and owner information used for later leases.
+        """
+        outlook = self.outlook
+        if (self.pricing.successor_vacancy_rule != "listing_calendar" or outlook is None
+                or not outlook.economy.degradation_enabled or outlook.next_wear >= rounds+delay
+                or self.quality <= outlook.economy.minimum_quality or not rounds):
+            return None
+        periods = self.condition_periods(rounds+delay)
+        if len(periods) == 1:
+            return None
+        starts = {max(0, period.start-delay): period for period in periods}
+        shape = (rounds, len(rents))
+        prices, chances = np.empty(shape), np.empty(shape)
+        previous = rents
+        p = self.pricing
+        edges = [*starts, rounds]
+        for start, end in zip(edges, edges[1:]):
+            period = starts[start]
+            if period.start == 0:
+                floor, cap, demand = self.floor, self.quote_ceiling, self.vacancy_demand
+            else:
+                cost = period.fixed*self.costs.monthly_growth**(delay+start) + period.assessment
+                floor = min(self.ceiling, cost*(1. if self.regulated else p.vacancy_floor_multiple))
+                cap, demand = min(self.ceiling, period.quote_cap), period.demand
+            # Offset one includes a cut due on the very date of deterioration.
+            lead = int(start > 0)
+            factors = _markdown_factors(end-start+lead, p.vacancy_discount_rate, 1,
+                                        age+start-lead, p.markdown_milestones)[lead:]
+            prices[start:end] = np.clip(previous*factors, floor, cap)
+            if floor > cap or demand is None:
+                chances[start:end] = 0.
+            else:
+                chances[start:end] = demand.probability(prices[start:end])
+                previous = prices[end-1]
+        return prices, chances
+
     def additional_unpaid_wait(self, rents, age, hold):
         """Wait conditional on staying listed, before deciding whether to withdraw."""
         rents = np.atleast_1d(rents)
         if self.quote_ceiling < self.floor:
             return np.full(rents.shape, np.inf)
         rounds = self.pricing.vacancy_forecast_limit_months
+        reserved = self.vacancy_demand.reserved_share if self.vacancy_demand else 0.
+        changing = self._changing_listing(rents, age, rounds, 0)
+        if changing is not None:
+            return _unpaid_wait(changing[1], reserved)
+        stages = self.pricing.markdown_milestones
+        if self.vacancy_demand is not None and stages and age >= stages[-1][0]:
+            wait = _geometric_wait(self.vacancy_demand.probability(rents)) + reserved
+            # Preserve the original comparison at a numerically tied withdrawal.
+            if not np.any(np.abs(wait-self.pricing.withdrawal_max_wait_months) < 1e-10):
+                return wait
         offsets = month_offsets(rounds)
         prices = _scheduled_calendar(rents,self.floor,self.pricing.vacancy_discount_rate,hold,offsets,
                                      age=age,milestones=self.pricing.markdown_milestones)
         h = hazards(prices,self.evidence.base,self.first_index,self.later_index,self.model,age,offsets,
                     self.evidence.price_index,self.vacancy_demand)
-        survival = np.cumprod(1-h,axis=0)
-        # Extend the final projected monthly chance beyond the explicit forecast.
-        # Counting this tail avoids treating every still-unlet unit as leased at the cutoff.
-        tail = np.divide(survival[-1]*(1-h[-1]),h[-1],out=np.where(survival[-1]>0,np.inf,0.),where=h[-1]>0)
-        reservation_delay = self.vacancy_demand.reserved_share if self.vacancy_demand else 0.
-        return survival.sum(axis=0) + tail + reservation_delay
+        return _unpaid_wait(h, reserved)
 
     def reviewed_deadlines(self,rents,n,age,hold):
         first = max(0,self.pricing.vacancy_deadline_months-age)
@@ -401,7 +500,7 @@ class RentForecast:
                 z+=coefficients[-2]*math.log1p(self.tenure/12)
         return expit(z)
 
-    def path(self,rents,n,age,hold):
+    def path(self,rents,n,age,hold, *, delay=0):
         deadline = self.listing_window(n,age)
         clock = self.listing_window(self.wait_limit,age)
         base = self.evidence.base
@@ -413,12 +512,23 @@ class RentForecast:
             wait = frozen_wait(rents,base,self.first_index,self.later_index,self.model,age,clock,self.evidence.price_index,self.vacancy_demand)
             if hold is None:
                 hold = hold_rounds(wait)
-        if self.pricing.withdrawal_rule == "vacancy_wait_review":
-            deadline = self.reviewed_deadlines(rents,n,age,hold)
-        path = lease_path(rents,base,self.floor,self.first_index,self.later_index,self.model,
-                          horizon=n,deadline=deadline,age=age,term=self.term,v=self.v,
-                          markdown=self.pricing.vacancy_discount_rate,hold=hold,price_index=self.evidence.price_index,
-                          demand=self.vacancy_demand,milestones=self.pricing.markdown_milestones)
+        changing = self._changing_listing(rents, age, n, delay)
+        if changing is None:
+            if self.pricing.withdrawal_rule == "vacancy_wait_review":
+                deadline = self.reviewed_deadlines(rents,n,age,hold)
+            path = lease_path(rents,base,self.floor,self.first_index,self.later_index,self.model,
+                              horizon=n,deadline=deadline,age=age,term=self.term,v=self.v,
+                              markdown=self.pricing.vacancy_discount_rate,hold=hold,price_index=self.evidence.price_index,
+                              demand=self.vacancy_demand,milestones=self.pricing.markdown_milestones)
+        else:
+            prices, h = changing
+            p = self.pricing
+            deadline = _changing_deadlines(h, max(0, p.vacancy_deadline_months-age),
+                                           p.vacancy_forecast_limit_months, p.withdrawal_max_wait_months,
+                                           self.vacancy_demand.reserved_share)
+            rounds = int(np.max(deadline))
+            d, initial, mature = calendar(n, rounds, self.term, self.v)
+            path = _first_match_path(prices[:rounds], h[:rounds], d, initial, mature, deadline)
         if fixed_hold:
             # Time through the pricing cutoff even for spells that exit unpaid.
             limit = min(clock,n)
@@ -498,7 +608,7 @@ class RentForecast:
             wait = unlet = np.zeros_like(rents)
             deadline, reserved = n, 0.
         else:
-            path, deadline, wait = self.path(rents, n, age, hold)
+            path, deadline, wait = self.path(rents, n, age, hold, delay=delay)
             mass, prices = path.mass, path.prices
             first, later, unlet = path.first, path.later, path.unlet
             reserved = self.vacancy_demand.reserved_share if self.vacancy_demand else 0.
@@ -615,7 +725,8 @@ class RentForecast:
         if self.quote_ceiling < self.floor:
             return (1.,None,None) if unpaid_window is None else (1.,None,None,float(unpaid_window))
         n = self.wait_limit
-        path,_,_ = self.path(np.array([value.rent]),n,age,None)
+        delay = self.outlook.start if self.outlook else 0
+        path,_,_ = self.path(np.array([value.rent]),n,age,None,delay=delay)
         mass = path.mass[:,0]
         chance = mass.sum()
         result = ((float(path.unlet[0]),float(mass@path.prices[:,0]/chance),

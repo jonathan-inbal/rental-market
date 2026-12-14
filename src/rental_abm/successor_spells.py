@@ -1,5 +1,6 @@
 """Discounted reletting after tenant turnover, including cuts and withdrawal of later spells."""
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
@@ -9,6 +10,11 @@ try:
     from ._calendar_accel import fill_spell_period
 except ImportError:
     fill_spell_period = None
+try:
+    from ._calendar_accel import discount_bills
+except ImportError:
+    # An earlier build still supports the original recurrence.
+    discount_bills = None
 
 
 @dataclass
@@ -33,16 +39,19 @@ def _cap_levels(prices, offers, factors, permanent, generations):
         return np.array([np.inf])
     # A subsequent signed perpetual rent is itself the cap for its successor.
     # Merge floating-point paths equivalent to a billionth of a dollar.
-    levels = np.unique(np.round(prices.ravel(), 9))
-    frontier = levels
+    # Union and subtraction on the rounded prices avoid sorting the entire
+    # accumulated set on every generation. Keep output and frontier ordered.
+    levels = set(np.round(prices.ravel(), 9).tolist())
+    frontier = np.array(sorted(levels))
     for _ in range(generations):
-        reachable = [_prices(first, current, frontier, factors) for i, first in enumerate(offers)
-                     for current in offers[i:]]
-        frontier = np.setdiff1d(np.round(np.concatenate([r.ravel() for r in reachable]), 9), levels)
-        if not frontier.size:
+        reachable = [_prices(first, current, frontier, factors).ravel()
+                     for i, first in enumerate(offers) for current in offers[i:]]
+        fresh = set(np.round(np.concatenate(reachable), 9).tolist()) - levels
+        if not fresh:
             break
-        levels = np.union1d(levels, frontier)
-    return levels
+        levels.update(fresh)
+        frontier = np.array(sorted(fresh))
+    return np.array(sorted(levels))
 
 
 def _spell(opening, current, caps, factors, deadline, limit, permanent):
@@ -55,11 +64,11 @@ def _spell(opening, current, caps, factors, deadline, limit, permanent):
     fail = 1 - match[-1]
     wait = np.divide(fail, match[-1], out=np.full_like(fail, np.inf), where=match[-1]>0)
     withdraw = np.zeros_like(rent, dtype=bool)
-    for age in range(len(factors)-1, -1, -1):
+    # Earlier ages never trigger withdrawal. No later state reads their wait.
+    for age in range(len(factors)-1, deadline-1, -1):
         if age < len(factors)-1:
             wait = np.multiply(1-match[age], 1+wait, out=np.zeros_like(wait), where=match[age]<1)
-        if age >= deadline:
-            withdraw[age] = exceeds_wait_limit(wait + current.reserved_share, limit)
+        withdraw[age] = exceeds_wait_limit(wait + current.reserved_share, limit)
     # Unreachable boundary states at the maximum possible number of turnovers
     # have zero continuation inside the finite horizon.
     indices = (np.minimum(np.searchsorted(caps, np.round(rent, 9)), len(caps)-1)
@@ -79,9 +88,14 @@ def successor_calendar(n, term, retention, discount, offers, caps, factors, dead
     future = np.zeros((n+term+2, len(caps), 5))
     opening_values = np.zeros_like(future)
     outside = np.zeros((n+1, 4))
-    for t in range(n-1, -1, -1):
-        outside[t] = discount * (outside_bills[t] + outside[t+1])
-    next_age = np.minimum(np.arange(len(factors))+1, len(factors)-1)
+    if (discount_bills is not None and outside_bills.shape == (n, 4) and
+            outside_bills.dtype == np.float64 and outside_bills.flags.c_contiguous and outside_bills.flags.aligned):
+        discount_bills(outside_bills, outside, discount)
+    else:
+        for t in range(n-1, -1, -1):
+            outside[t] = discount * (outside_bills[t] + outside[t+1])
+    if fill_spell_period is None:
+        next_age = np.minimum(np.arange(len(factors))+1, len(factors)-1)
     awaiting = np.zeros((len(offers), len(factors), len(caps), 5))
     expiry_discount = discount**term
     for j in range(len(offers)-1, -1, -1):
@@ -89,7 +103,12 @@ def successor_calendar(n, term, retention, discount, offers, caps, factors, dead
         terms = [_spell(opening, live, caps, factors, deadline, limit, permanent) for opening in offers[:j+1]]
         end = offers[j+1].start if j+1 < len(offers) else n
         if fill_spell_period is not None:
-            packed = np.stack([np.stack((s.rent, s.match, s.withdraw, s.next_cap), axis=-1) for s in terms])
+            packed = np.empty((len(terms), len(factors), len(caps), 4))
+            for i, spell in enumerate(terms):
+                packed[i, :, :, 0] = spell.rent
+                packed[i, :, :, 1] = spell.match
+                packed[i, :, :, 2] = spell.withdraw
+                packed[i, :, :, 3] = spell.next_cap
             fill_spell_period(paying, outside, future, opening_values, awaiting, packed, live.start, end,
                               term, discount, retention, live.reserved_share)
             continue
@@ -111,6 +130,18 @@ def successor_calendar(n, term, retention, discount, offers, caps, factors, dead
     return future[:n+1]
 
 
+@lru_cache(maxsize=128)
+def _markdown_schedule(n, deadline, stages):
+    """Prices are mutable per unit. The age multipliers only depend on the rule."""
+    ages = np.arange(min(n, max(deadline, *(age for age, _ in stages)))+1)
+    factors = np.ones(len(ages))
+    for age, rate in stages:
+        factors[ages >= age] *= 1-rate
+    distinct = np.unique(factors)
+    factors.flags.writeable = distinct.flags.writeable = False
+    return factors, distinct
+
+
 def signed_spell_cash(mass, prices, n, term, retention, discount, reserved, permanent, offers,
                       pricing, outside_bills, cache):
     """Average the cash of immediate and reserved signatures over the first-match distribution."""
@@ -120,16 +151,13 @@ def signed_spell_cash(mass, prices, n, term, retention, discount, reserved, perm
         return result.T
     stages = pricing.markdown_milestones
     deadline = pricing.vacancy_deadline_months
-    ages = np.arange(min(n, max(deadline, *(age for age, _ in stages)))+1)
-    factors = np.ones(len(ages))
-    for age, rate in stages:
-        factors[ages >= age] *= 1-rate
+    factors, distinct = _markdown_schedule(n, deadline, tuple(stages))
     future = None
     if n > term+1 and retention < 1 and offers:
         key = (n, tuple((o.start, o.rent, o.floor, o.quote_cap) for o in offers),
                outside_bills[0].tobytes(), tuple(np.unique(prices)) if permanent else ())
         if key not in cache:
-            caps = _cap_levels(prices, offers, np.unique(factors), permanent, n//term+1)
+            caps = _cap_levels(prices, offers, distinct, permanent, n//term+1)
             future = successor_calendar(n, term, retention, discount, offers, caps, factors, deadline,
                                         pricing.withdrawal_max_wait_months, permanent, outside_bills)
             cache[key] = caps, future

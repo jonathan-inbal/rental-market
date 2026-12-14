@@ -125,6 +125,7 @@ class EconomyConfig:
     income_reference_mode: str = "initial"
     utility_quality_reference: float | None = None
     quality_utility_rule: str = "centered"
+    quality_weight_rule: str = "preference"
     quality_center_base: float = 2.5
     quality_center_p95: float = 4.
     quality_center_p99: float = 5.
@@ -138,6 +139,7 @@ class EconomyConfig:
     suburbs_quality_elasticity: float = 0.5
     renovation_evidence: str = "rent_per_quality"
     renovation_decision_rule: str = "feasible_alternatives"
+    renovation_npv_screening: bool = True
     renovation_valuation_rule: str = "discounted_cash_flow"
     reserve_appraisal_interval_months: int = 12
     investment_priority: str = "net_present_value"
@@ -269,6 +271,8 @@ class EconomyConfig:
         restore_reserve_settings(state)
         state.setdefault("renovation_operating_cost_rule", "full" if state.get("renovation_cost_rule") == "fixed" else "none")
         self.__dict__.update({"neighborhood_attachment_max_bonus": 0., "notice_search_rule": "best_visible",
+                              "quality_weight_rule": "archived_bound",
+                              "renovation_npv_screening": False,
                               "tenant_aging_enabled": True,
                               "reserve_appraisal_interval_months": 1, "investment_priority": "equivalent_monthly_gain",
                               "capital_allocation_rule": "projects_first",
@@ -530,6 +534,7 @@ class Config:
         if type(e.withdrawn_monthly_cost) not in (int, float) or not math.isfinite(e.withdrawn_monthly_cost) or e.withdrawn_monthly_cost < 0:
             raise ValueError("withdrawn_monthly_cost must be a finite nonnegative amount")
         if (e.quality_utility_rule not in ("centered", "log_premium")
+                or e.quality_weight_rule not in ("preference", "archived_bound")
                 or not 1 <= e.quality_center_base <= e.quality_center_p95 <= e.quality_center_p99 <= 10 or not 0 < e.quality_utility_softness < math.inf
                 or any(not math.isfinite(v) or v < 0 for v in
                        (e.quality_center_std, e.quality_utility_strength))):
@@ -639,7 +644,7 @@ class Config:
         if e.core_commute_max < e.core_commute_min or e.adjacent_commute_max < e.adjacent_commute_min:
             raise ValueError("commute draw bounds are reversed")
         if any(not isinstance(value, bool) for value in
-               (e.renovation_enabled, e.degradation_enabled, e.randomize_initial_renovation_timing,
+               (e.renovation_enabled, e.renovation_npv_screening, e.degradation_enabled, e.randomize_initial_renovation_timing,
                 e.randomize_initial_degradation_timing)):
             raise ValueError("renovation, degradation, and initial timing flags must be boolean")
         if e.renovation_valuation_mode not in ("incremental", "total"):
@@ -914,6 +919,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["pricing"].setdefault("vacancy_forecast_rule", "peer_history"
                               if raw["pricing"].get("opening_decision_rule") == "three_quote_outcomes" else "market_prior")
     raw["economy"].setdefault("renovation_decision_rule", "reservation_hurdle")
+    raw["economy"].setdefault("renovation_npv_screening", False)
     raw["economy"].setdefault("reserve_appraisal_interval_months", 1)
     raw["economy"].setdefault("investment_priority", "equivalent_monthly_gain")
     raw["economy"].setdefault("capital_allocation_rule", "projects_first")
@@ -932,6 +938,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("renewal_timing", "advance")
     raw["economy"].setdefault("income_inflation_enabled", False)
     raw["economy"].setdefault("quality_utility_rule", "log_premium")
+    raw["economy"].setdefault("quality_weight_rule", "archived_bound")
     raw["economy"].setdefault("maintenance_cost_model", "input_linear")
     raw["economy"].setdefault("immigration_sampling_mode", "bootstrap")
     raw["economy"].setdefault("coethnic_preference_strength", 0.0)

@@ -34,7 +34,7 @@ def audit(run, output=None, sample_size=200):
     fixed_expenses = settings.get('monthly_nonhousing_expenses', 0.0)
     multiplier = settings.get('spending_utility_multiplier', 1.0)
     initial=json.loads((run/'initial_state.json').read_text())
-    curve = QualityCurve.from_settings(settings, initial.get('quality_income_ratios'), initial['commute_times'])
+    curve = QualityCurve.from_archive(settings, initial)
     def quality_value(q, alpha, offset, ratio, floor):
         if curve:
             return curve.contribution(q, alpha, offset, ratio)

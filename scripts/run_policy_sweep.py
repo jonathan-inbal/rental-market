@@ -106,7 +106,9 @@ def save_batch_reports(paths, folder, window):
     plot_comparison(paths, folder / "plots", surplus_window=window)
 
 
-def main(*, response_surface=False):
+def main(*, response_surface=False, single_surface=None):
+    single = single_surface is not None
+    response_surface = response_surface or single
     description = ("Compare policies on a 3D social-welfare surface over immigration and information."
                    if response_surface else __doc__)
     parser = argparse.ArgumentParser(description=description)
@@ -125,9 +127,14 @@ def main(*, response_surface=False):
                         help="Annual potential arrivals as fractions of the opening population")
     parser.add_argument("--information-scores", type=float, nargs="+", default=[.25, .5, .75, 1.],
                         help="Common information scores for tenants and landlords")
-    parser.add_argument("--scenarios", nargs="+", choices=STANDARD_TEST_SHARES,
-                        default=list(SWEEP_STABILIZED_SHARES) if response_surface else None,
-                        help="Select a subset of the five standard policies, retaining their respective coverage")
+    if single:
+        parser.add_argument("--scenario", dest="scenarios", nargs=1, choices=STANDARD_TEST_SHARES,
+                            help="Select one standard policy with its standard coverage")
+        parser.set_defaults(**single_surface)
+    else:
+        parser.add_argument("--scenarios", nargs="+", choices=STANDARD_TEST_SHARES,
+                            default=list(SWEEP_STABILIZED_SHARES) if response_surface else None,
+                            help="Select a subset of the five standard policies, retaining their respective coverage")
     worker_default = "up to ten available CPUs" if response_surface else "the available CPU count"
     parser.add_argument("--workers", type=int,
                         help=f"Worker processes across the grid. Defaults to {worker_default}. An explicit value can oversubscribe them.")
@@ -149,6 +156,11 @@ def main(*, response_surface=False):
             manifest["surplus_window"] = args.surplus_window
         from rental_abm.sweep_reporting import save_sweep_reports
         summary = pd.read_csv(experiment / "summary.csv", float_precision="round_trip")
+        if single:
+            from rental_abm.sweep_reporting import save_welfare_surface
+            save_welfare_surface(summary, experiment, manifest)
+            print(f"Saved welfare surface in {experiment}")
+            return
         if "report_first_month" not in summary:
             # Earlier summaries include settlement months inside the current burn-in.
             rows = [{**row, **comparison_row(experiment / row["run_directory"], row["elapsed_seconds"]),
@@ -229,7 +241,12 @@ def main(*, response_surface=False):
     root = args.save_dir.resolve() if args.save_dir else Path(config.run.save_dir)
     timestamp = datetime.now().strftime("%Y-%m-%d--%H-%M-%S")
     prefix = "parametric_study" if response_surface else "policy_sweep"
-    experiment = create_output_directory(root, f"{prefix}_{args.units}_{len(policies)}policies_{timestamp}")
+    if single:
+        prefix = "welfare_surface"
+        name = f"{prefix}_{policies[0]}_{count}runs_{timestamp}"
+    else:
+        name = f"{prefix}_{args.units}_{len(policies)}policies_{timestamp}"
+    experiment = create_output_directory(root, name)
     started = perf_counter()
     manifest = dict(status="running", package_version=__version__, units=args.units,
                     units_per_landlord=args.units_per_landlord, expected_runs=count,
@@ -249,6 +266,8 @@ def main(*, response_surface=False):
         manifest["worker_profile_file"] = "performance.pstats"
     if response_surface:
         manifest["response_surface"] = True
+    if single:
+        manifest.update(scenario=policies[0], stabilized_share=shares[policies[0]], batch_comparison_plots=None)
     manifest_path = experiment/"experiment.json"
     write_json(manifest_path, manifest)
     print(f"Saving sweep in {experiment}", flush=True)
@@ -289,7 +308,10 @@ def main(*, response_surface=False):
                     pd.DataFrame(ordered).sort_values(["immigration_rate", "information_score"], kind="stable").to_csv(
                         experiment / "summary.csv", index=False)
                     print(f"{len(ordered)}/{count} complete | {folder} / {scenario} ({row['elapsed_seconds']:.1f}s)", flush=True)
-                    if all((folder, policy) in records for policy in policies):
+                    if single:
+                        # Simulation.run already produced the individual figures.
+                        batch["status"] = "completed"
+                    elif all((folder, policy) in records for policy in policies):
                         paths = [experiment / records[folder, policy]["run_directory"] for policy in policies]
                         batch["status"] = "reporting"
                         reports[pool.submit(save_batch_reports, paths, experiment / folder, args.surplus_window)] = batch
@@ -305,8 +327,12 @@ def main(*, response_surface=False):
                 write_json(manifest_path, manifest)
         if manifest["failures"] or len(records) != count:
             raise RuntimeError(f"Completed {len(records)}/{count} policy runs. See {manifest_path} for failures.")
-        from rental_abm.sweep_reporting import save_sweep_reports
-        save_sweep_reports(pd.DataFrame([records[key] for key in order]), experiment, manifest, batch_plots=False)
+        from rental_abm.sweep_reporting import save_sweep_reports, save_welfare_surface
+        summary = pd.DataFrame([records[key] for key in order])
+        if single:
+            save_welfare_surface(summary, experiment, manifest)
+        else:
+            save_sweep_reports(summary, experiment, manifest, batch_plots=False)
     except BaseException as exc:
         manifest.update(status="failed", error=repr(exc), elapsed_seconds=perf_counter() - started)
         write_json(manifest_path, manifest)

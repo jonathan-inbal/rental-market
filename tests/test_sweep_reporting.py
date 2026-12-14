@@ -14,6 +14,57 @@ from rental_abm.welfare import PRODUCER_SURPLUS_BASIS
 
 
 class SweepReportingTests(unittest.TestCase):
+    def test_single_buyout_surface_keeps_both_welfare_windows(self):
+        rates, scores = [.03, .05, .07, .09, .11, .13], [.2, .4, .6, .8, 1.]
+        meta = dict(months=360, report_burn_in_months=120, seed=73129, scenarios=["buyout_reset"],
+                    stabilized_shares={"buyout_reset": 1.}, immigration_rates=rates, information_scores=scores)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            rows = []
+            for rate in rates:
+                for score in scores:
+                    name = f"case_{len(rows)}"
+                    (folder / name).mkdir()
+                    rows.append(dict(run_directory=name, scenario="buyout_reset", seed=73129,
+                                     immigration_rate=rate, information_score=score))
+                    t = np.arange(1, 361)
+                    cs = np.where(t <= 120, 1e9, np.where(t <= 240, 1., 2.))
+                    ps = 100*rate + score
+                    pd.DataFrame(dict(month=t, consumer_surplus=cs, producer_surplus=ps,
+                                      social_surplus=cs+ps)).to_csv(folder / name / "monthly_surplus.csv", index=False)
+            def verify_curves(fig, output, **kwargs):
+                if output.name.startswith("welfare_curves"):
+                    first, second = fig.axes
+                    self.assertEqual(first.get_ylim(), second.get_ylim())
+                    self.assertEqual(len(first.lines), len(rates))
+                    self.assertEqual(len(second.lines), len(scores))
+                    recent = output.name.endswith("_final_120")
+                    cs, n = (240, 120) if recent else (360, 240)
+                    for line, rate in zip(first.lines, rates, strict=True):
+                        self.assertEqual(line.get_label(), f"{rate:.0%}")
+                        np.testing.assert_array_equal(line.get_xdata(), scores)
+                        expected = cs + n * (100*rate + np.array(scores))
+                        np.testing.assert_allclose(line.get_ydata(), expected / 1e6)
+                    for line, score in zip(second.lines, scores, strict=True):
+                        self.assertEqual(line.get_label(), f"{score:.0%}")
+                        np.testing.assert_array_equal(line.get_xdata(), rates)
+                        expected = cs + n * (100*np.array(rates) + score)
+                        np.testing.assert_allclose(line.get_ydata(), expected / 1e6)
+                return save_figure(fig, output, **kwargs)
+
+            with patch("rental_abm.sweep_reporting.save_figure", side_effect=verify_curves):
+                save_welfare_surface(pd.DataFrame(rows[::-1]), folder, meta)
+            for suffix, start, count, cs in [("", 121, 240, 360), ("_final_120", 241, 120, 240)]:
+                data = pd.read_csv(folder / f"welfare_surface{suffix}.csv")
+                self.assertEqual(len(data), 30)
+                self.assertTrue(data.first_month.eq(start).all() and data.last_month.eq(360).all())
+                expected = cs + count*(100*data.immigration_rate + data.information_score)
+                np.testing.assert_allclose(data.social_surplus, expected)
+                for fmt in ("pdf", "png"):
+                    self.assertTrue((folder / f"welfare_surface{suffix}.{fmt}").is_file())
+                    for chart in ("welfare_by_information", "welfare_by_immigration", "welfare_curves"):
+                        self.assertTrue((folder / "plots" / f"{chart}{suffix}.{fmt}").is_file())
+
     def test_three_policy_surface_uses_verified_ledgers_and_a_common_welfare_scale(self):
         rates, scores = [.05, .06, .07, .08, .09], [.25, .5, .75, 1.]
         shares = dict(free_market=0., stabilized=.5, buyout_reset=1.)

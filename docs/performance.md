@@ -1,5 +1,20 @@
 # Where the rental model spends time
 
+## Perpetual stabilization and rejected projects
+
+With `economy.renovation_npv_screening = true`, the model skips detailed appraisal when even a [best-case bound](landlord-profit.md#screening-perpetually-stabilized-upgrades) falls short of the available alternative. The output records the bound and rejection reason for those projects. Set the switch to false to recover exact rejected values. The lease calendar also skips unreachable states and uses a geometric waiting time when the future match probability stays constant.
+
+For a timing check, hold the four perpetual-stabilization cities at month 360 from the 7% and 11% comparisons with seed 73129. The sample covers 197 previously rented original protected units that were vacant or due for notice. Screening skipped 1,557 of 1,642 detailed valuations (94.8%). The exhaustive calculation confirmed every skipped project was dominated. All four cities retained identical lists of positive options, with only one positive option across the sample.
+
+| Annual immigration | Perpetual coverage | Exhaustive | With screening |
+|---|---:|---:|---:|
+| 7% | 50% | 310.1 ms | 60.9 ms |
+| 7% | 100% | 676.8 ms | 133.9 ms |
+| 11% | 50% | 298.7 ms | 60.6 ms |
+| 11% | 100% | 601.7 ms | 116.4 ms |
+
+These are median timings for portfolio evaluation over three alternating measurements per setting. The 4.93–5.17× speedup applies to this subset of decisions. The change in total simulation time has yet to be measured.
+
 ## Condition-based landlord pricing, December 13, 2026
 
 The five-policy comparison at 7% immigration used five worker processes and finished in 27 minutes 54 seconds. To isolate pricing costs, we used the source archived with that comparison and held each final city fixed at month 360. In the free-market city, a full landlord appraisal made 26,181 vacancy-curve fits, 20,002 calls to choose a future reletting quote, and 34,577 calls to the compiled CPU lease-period routine. Fitting the asking-price and agreement curves by physical condition took about 0.06 seconds in the profile. Repeated vacancy forecasts for alternative renovations and future leases cost considerably more. [Condition evidence](../src/rental_abm/condition_pricing.py) · [Lease calendar](../src/rental_abm/landlord_calendar.py)

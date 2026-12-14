@@ -12,7 +12,8 @@ from .landlord_calendar import expiring_tenants, record_expiries
 from .capital_allocation import CapitalProject, ConditionalSearch, fund_portfolios
 from .decisions import make_rules
 from .decisions.interfaces import DecisionContext
-from .decisions.valuation import minimum_ask, annuity_factor
+from .decisions.valuation import annuity_factor
+from .decisions.bargaining import negotiate
 from .decisions.utility import QualityCurve, IncomeSensitiveUtility, opening_income_ratios, evaluate_utility, is_income_budget, supports_log_rent_inverse
 from .decisions.valuation import FrozenForecast
 from .initialization import apply_rental_quality_floor, apply_stabilization_to_opening_city, load_city
@@ -511,10 +512,16 @@ class Simulation:
             return
         economy = self.config.economy
         fixed = economy.renovation_cost_rule == "fixed"
+        # Pending moves settle before work starts. Count a forced move once, even
+        # if the occupant has already handed back the keys when construction starts.
+        relocated = {ev["source_id"]: ev["tenant_id"] for ev in self.events
+                     if ev["event"] == "move_completed" and ev["month"] == self.city.month
+                     and ev["reason"] in ("nonrenewal_move", "nonrenewal_exit")}
         for aid, notice in list(self.city.renovation_notices.items()):
             if notice.start_month == self.city.month:
                 self.transactions.start_renovation(aid, notice.gain, notice.cost, notice.duration, economy.renovation_cooldown_months,
-                                                   full_target=notice.full_target, fixed_project=fixed)
+                                                   full_target=notice.full_target, fixed_project=fixed,
+                                                   advance_move_tenant_id=relocated.get(aid))
 
     def _renovation_menu(self, *, opening_notices_only=False):
         if not self.config.economy.renovation_enabled:
@@ -1032,7 +1039,7 @@ class Simulation:
             market_priced = lease.market_priced
             if self.config.economy.suburbs_rent_index != "active_market_rents":
                 # The historical signing index treated the common city-choice opening as freely priced.
-                market_priced = self.config.run.initial_population_mode == "city_choice" or math.isinf(
+                market_priced = lease.market_priced or self.config.run.initial_population_mode == "city_choice" or math.isinf(
                     self.policy.maximum_legal_rent(unit, 0, new_lease=True))
             city.initial_market_rents.append(RentalRecord(0, lease.tenant_id, aid, unit.neighborhood_id,
                 lease.rent, unit.quality, self.policy.regulated(unit), market_priced=market_priced,
@@ -1324,20 +1331,33 @@ class Simulation:
         unit.withdrawn_profit_pv = reference
         return True
 
-    def _review_vacancy_wait(self, unit):
+    def _review_vacancy_wait(self, unit, pending_withdrawals=None):
         p = self.config.pricing
         age = unit.completed_vacant_months(self.city.month)
         if age < p.vacancy_deadline_months:
             return False
         quote, wait = self.appraisal.withdrawal_wait(unit)
         withdraw = exceeds_wait_limit(wait,p.withdrawal_max_wait_months)
+        if withdraw and pending_withdrawals is not None:
+            # Take no new commitments during portfolio clearing. Keep the existing
+            # clock and bids intact until we know whether construction is funded.
+            pending_withdrawals.append((unit, age, quote, wait))
+            unit.available_from = self.city.month + 1
+            return True
+        self._resolve_vacancy_review(unit, age, quote, wait)
+        return withdraw
+
+    def _resolve_vacancy_review(self, unit, age, quote, wait):
+        p = self.config.pricing
+        funded = unit.renovation_end_month is not None
+        withdraw = not funded and exceeds_wait_limit(wait, p.withdrawal_max_wait_months)
         self.emit("vacancy_reviewed",apartment_id=unit.id,vacant_months=age,review_quote=quote,
                   expected_additional_unpaid_months=wait if math.isfinite(wait) else None,
-                  unbounded_wait=not math.isfinite(wait),max_wait_months=p.withdrawal_max_wait_months,withdraw=withdraw)
+                  unbounded_wait=not math.isfinite(wait),max_wait_months=p.withdrawal_max_wait_months,
+                  renovation_funded=funded,withdraw=withdraw)
         if withdraw:
             self.transactions.withdraw_apartment(unit.id,quote,"expected remaining vacancy exceeds limit",
                                                  expected_wait=wait)
-        return withdraw
 
     def _review_released_units(self, opening_leases, snapshot):
         """An exit at expiry can release a home after listings close but before upkeep is paid."""
@@ -1368,11 +1388,11 @@ class Simulation:
         self.emit("listing_withheld",apartment_id=unit.id,quote_ceiling=forecast.quote_ceiling,
                   required_floor=forecast.floor, **audit)
 
-    def _price_with_appraisal(self,available):
+    def _price_with_appraisal(self, available, pending_withdrawals=None):
         month,p = self.city.month,self.config.pricing
         initial_targets = initial_unit_rents(self.city.apartments, self.config.run) if month == 0 else {}
         for unit in available:
-            withdraw = (self._review_vacancy_wait(unit) if p.withdrawal_rule == "vacancy_wait_review"
+            withdraw = (self._review_vacancy_wait(unit, pending_withdrawals) if p.withdrawal_rule == "vacancy_wait_review"
                         else self._withdraw_if_operating_loss(unit,None))
             if withdraw:
                 continue
@@ -1459,7 +1479,7 @@ class Simulation:
                       rival_mean_age=f.evidence.mean_age,comparable_listed_rent=f.evidence.listed,
                       listing_age=month-unit.listing_start_month,**audit)
 
-    def _price_vacancies(self, snapshot):
+    def _price_vacancies(self, snapshot, *, pending_withdrawals=None):
         pricing = self.config.pricing
         retention = pricing.lookback_months
         if self.config.economy.suburbs_rent_index == "vacancy_listings":
@@ -1473,7 +1493,7 @@ class Simulation:
                 del self.city.posted_rents[month]
         available = self.city.available()
         if self.appraisal:
-            self._price_with_appraisal(available)
+            self._price_with_appraisal(available, pending_withdrawals)
             return
         pricing = self.config.pricing
         month = self.city.month
@@ -1851,6 +1871,12 @@ class Simulation:
             def best_choice(transfer):
                 return min(scored_choices(transfer), key=choice_order, default=None)
 
+            def payment_points(aid, rent):
+                prepared = prepared_forecasts.get(aid is None)
+                if prepared is None:
+                    return ()
+                return prepared.payment_breakpoints(rent, *self.bundle(aid), aid, bid)
+
             would_renew_without_buyout = None
             if bid > 0 and e.buyout_no_deal == "ordinary_choice":
                 negotiation_forecast = buyout_forecast
@@ -1870,17 +1896,34 @@ class Simulation:
                     prepared_forecasts.clear()
                     other = best_choice(0)
                     stay = max(stay, other[0]) if other else stay
+            points = ()
+            evaluated_at = bid
             if notice_search:
                 ranked = nsmallest(2, scored_choices(0), key=choice_order)
                 best = ranked[0] if ranked else None
+            elif bid > 0:
+                # Retain the full-offer ranking whenever it produces a viable
+                # destination. A rejected maximum can conceal a smaller deal.
+                choices = scored_choices(bid)
+                best = min(choices, key=choice_order, default=None)
+                if best and best[0] > stay + e.utility_tolerance:
+                    points = payment_points(best[2], best[3])
+                else:
+                    for _, key, aid, rent in choices:
+                        cuts = payment_points(aid, rent)
+                        for amount in cuts:
+                            candidate = (choice_value(aid, rent, amount), key, aid, rent)
+                            if candidate[0] > stay + e.utility_tolerance and choice_order(candidate) < choice_order(best):
+                                best, evaluated_at, points = candidate, amount, cuts
             else:
-                best = best_choice(bid)
+                best = best_choice(0)
             if not provisional or tid in offers:
                 self.emit("tenant_choice", tenant_id=tenant.id, stay_value=stay,
                           visible_apartments=[a.id for a in visible], offered_payment=bid,
                           decision_start_month=start, **({"conditional": True} if provisional else {}),
                           best_destination_id=best[2] if best else None,
                           best_value=best[0] if best else None,
+                          **({"best_value_at_payment": evaluated_at} if evaluated_at != bid else {}),
                           **({"added_from_recall": [a.id for a in recalled]} if recalled else {}))
             if notice_search:
                 # Compare the favorite under a hypothetical higher rent with
@@ -1898,11 +1941,13 @@ class Simulation:
             if bid > 0 and best and best[0] > stay + e.utility_tolerance:
                 _, _, destination, rent = best
                 value_of_payment = lambda payment: choice_value(destination, rent, payment)
-                ask = minimum_ask(value_of_payment, stay, bid, e.root_tolerance)
-                payment = self.rules.bargaining(ask, bid, e.bargaining_share, context=context) if ask is not None else None
+                ask, payment, interval = negotiate(value_of_payment, stay, bid, points,
+                                                   self.rules.bargaining, e, context)
                 self.emit("buyout_evaluated", tenant_id=tenant.id, source_id=tenant.apartment_id,
                           destination_id=destination, bid=bid, ask=ask, stay_value=stay,
-                          offered_move_value=best[0], payment=payment)
+                          offered_move_value=best[0] if evaluated_at == bid else value_of_payment(bid),
+                          payment=payment, **({"interior_offer": evaluated_at} if evaluated_at != bid else {}),
+                          **({"bargaining_interval": interval} if interval else {}))
                 if payment is not None and value_of_payment(payment) > stay + e.utility_tolerance:
                     deal = PendingBuyout(tenant.id, tenant.apartment_id, destination, rent,
                                          payment, ask, bid, start,
@@ -1926,7 +1971,7 @@ class Simulation:
                 # A liquidity failure must not prevent an uncompensated voluntary move.
             elif bid > 0:
                 self.emit("buyout_declined", tenant_id=tenant.id, bid=bid,
-                          reason="no utility-improving destination at full offer")
+                          reason="no utility-improving destination within bid")
             if bid > 0:
                 if buyout_forecast is not None:
                     buyout_forecast = None
@@ -2229,7 +2274,8 @@ class Simulation:
         snapshot = market_snapshot(city, self.config.pricing)
         self._reactivate_withdrawn(snapshot)
         self._activate_reserve(snapshot)
-        self._price_vacancies(snapshot)
+        pending_withdrawals = [] if joint else None
+        self._price_vacancies(snapshot, pending_withdrawals=pending_withdrawals)
         renewals = self._expiry_offers(snapshot, moved) if at_expiry else None
         uses = {} if joint else None
         notices = self._renewal_notices(snapshot, moved) if notice_mode and not joint else None
@@ -2246,6 +2292,8 @@ class Simulation:
                 self._ordinary_choices(moved, offers, snapshot, renewals, notices=notices,
                                        search_round=search_round, provisional=True)
             moved.update(self._fund_capital(capital_menu, uses, search_round.deals if search_round else {}))
+            for review in pending_withdrawals:
+                self._resolve_vacancy_review(*review)
             if notice_mode:
                 notices = self._renewal_notices(snapshot, moved, prepared=prepared_notices)
             offers = {}
@@ -2367,6 +2415,7 @@ class Simulation:
                               occupied=lease is not None,
                               tenant_id=lease.tenant_id if lease else None,
                               contract_rent=lease.rent if lease else None, last_rent=a.last_rent, last_charged_rent=a.last_charged_rent,
+                              awaiting_first_lease=a.awaiting_first_lease,
                               asking_rent=a.asking_rent if not lease and a.on_market and a.available_from <= city.month and a.id not in reserved and a.last_listing_month is not None else None,
                               estimated_market_rent=self._market_estimate(a, snapshot),
                               next_review_month=a.next_review_month, available_from=a.available_from,

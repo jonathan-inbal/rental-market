@@ -123,6 +123,7 @@ class Transactions:
             while review <= city.month:
                 review += self.policy.review_interval
             a.last_rent = rent
+            a.original_awaiting_first_lease = False
             if a.is_reserve and a.reserve_first_lease_month is None:
                 a.reserve_first_lease_month = city.month
             a.next_review_month = review
@@ -308,7 +309,7 @@ class Transactions:
                   cash_after=owner.cash)
 
     def start_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, fixed_project=False,
-                         pre_renovation_ask=None):
+                         pre_renovation_ask=None, advance_move_tenant_id=None):
         city = self.city
         dormant = apartment_id in city.reserve_apartments
         a = city.reserve_apartments[apartment_id] if dormant else city.apartments[apartment_id]
@@ -384,6 +385,7 @@ class Transactions:
                   quality_gain=gain, current_quality=a.quality, full_target=full_target,
                   project_type="full" if full_target is not None else "incremental",
                   completion_month=a.renovation_end_month, occupied=lease is not None,
+                  advance_move_tenant_id=advance_move_tenant_id,
                   tenant_id=lease.tenant_id if lease else None)
 
     def move(self, tenant_id, destination_id, rent, reason="voluntary"):
@@ -459,6 +461,9 @@ class Transactions:
         self._apply_move(tenant_id,destination_id,rent,reason=reason,
                          immediate_source=True,initial_term=previous.next_review_month)
         source_unit = city.apartments[source]
+        # A tentative assignment abandoned before month zero clears never took effect.
+        if source_unit.last_charged_rent is None:
+            source_unit.original_awaiting_first_lease = True
         city.post_listing(source_unit, previous.rent, legal_ceiling=self.policy.maximum_legal_rent(source_unit,0,new_lease=True))
 
     def decline_initial_lease(self, tenant_id):
@@ -471,6 +476,8 @@ class Transactions:
         if source is not None:
             lease=city.leases.pop(source)
             apartment=city.apartments[source]
+            if apartment.last_charged_rent is None:
+                apartment.original_awaiting_first_lease = True
             city.post_listing(apartment, lease.rent, legal_ceiling=self.policy.maximum_legal_rent(apartment,0,new_lease=True))
             apartment.available_from=0
             self.emit("lease_ended",tenant_id=tenant_id,apartment_id=source,rent=lease.rent,reason="initial_city_choice_declined")

@@ -10,7 +10,7 @@ class Stabilized(PolicyBase):
     def maximum_legal_rent(self, apartment, month, *, new_lease):
         if not self.regulated(apartment):
             return float("inf")
-        if new_lease and apartment.is_reserve and apartment.reserve_first_lease_month is None:
+        if new_lease and apartment.awaiting_first_lease:
             return float("inf")
         if month >= apartment.next_review_month:
             return apartment.last_rent * (1 + self.annual_cap)

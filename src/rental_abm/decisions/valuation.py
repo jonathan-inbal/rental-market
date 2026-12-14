@@ -4,9 +4,10 @@ import math
 import numpy as np
 from scipy.optimize import brentq
 from .interfaces import DecisionContext
-from .utility import evaluate_utility, is_income_budget, prepared_terms, supports_prepared_utility
+from .utility import IncomeSensitiveUtility, evaluate_utility, is_income_budget, prepared_terms, supports_prepared_utility
+from .income_paths import IncomePeriod, income_breakpoints
 from ..entities import Tenant
-from ..commuting import commute_penalty
+from ..commuting import commute_minutes, commute_penalty, commute_reference, commute_weight
 from ..attachment import attachment_age_weights, attachment_path, forecast_attachment, initial_tenures
 from ..social_preferences import coethnic_bonus
 from ..moving_cost import move_surcharge, moving_utility_consumption
@@ -157,6 +158,53 @@ class PreparedForecast:
             self.terms_by_income[income] = prepared_terms(self.forecast.utility, self.tenant, income)
         return self.terms_by_income[income]
 
+    def payment_breakpoints(self, rent, quality, attributes, apartment_id, bid):
+        """Partition a buyout offer only when increasing utility is uncertain."""
+        utility = self.forecast.utility
+        if type(utility) is not IncomeSensitiveUtility or not utility.quality_curve:
+            return ()
+        tenant, city, e = self.tenant, self.city, self.economy
+        curve = utility.quality_curve
+        reference = utility.income_reference or 1.
+        terms = self._terms(reference)
+        scale = terms.quality / (quality + curve.softness) if utility.income_reference else 0.
+        adverse = scale * max(curve.lower_slope, curve.upper_slope)
+        # The spending derivative w.r.t. log income is at least its weight.
+        # Use this fact to skip work, never to change the household's tastes.
+        if terms.spending >= adverse + (1 - tenant.alpha):
+            return ()
+        annuity = annuity_factor(e.buyout_payout_months, self.rate)
+        extra = bid / annuity
+        bills = -self.forecast.consumption(0., rent)
+        moving = self.move_surcharge if apartment_id != self.home else 0.
+        commute_ref = commute_reference(city, e) if city is not None and e.commuting_enabled else None
+        amenity = terms.amenity(attributes)
+        exponent = utility.sensitivity if utility.income_reference else 0.
+        periods = []
+        increasing = True
+        for lo, hi, income, expense in self._income_periods(bid, moving):
+            if income <= bills:
+                return ()  # Even the maximum is unaffordable in this period.
+            if lo >= e.buyout_payout_months:
+                break
+            month = self.start_month + lo
+            base = tenant.income_at(month)
+            commute = 0.
+            if commute_ref and commute_ref > 0 and e.commute_income_sensitivity:
+                commute = commute_weight(commute_minutes(city, tenant, apartment_id, month),
+                                         tenant.alpha, e.commute_utility_strength)
+            increasing &= terms.spending * income / (income-bills) >= adverse + commute
+            periods.append(IncomePeriod(
+                base, bills, terms.spending, reference, amenity, exponent, commute,
+                e.commute_income_sensitivity / commute_ref if commute else 0.,
+                curve.base + (tenant.quality_center_offset or 0.), curve.lower_slope,
+                curve.upper_slope, curve.log_knot, scale, expense,
+                sum(1 / d for d in self.discounts[lo:hi])))
+        if increasing:
+            return ()
+        points = income_breakpoints(periods, 0., extra, e.root_tolerance / annuity)
+        return tuple(x * annuity for x in points if 0 < x * annuity < bid)
+
     def __call__(self, rent, quality, attributes, apartment_id, transfer=0.0):
         if not self.uses_builtin_terms:
             context = DecisionContext(self.city, self.tenant.id, apartment_id) if self.city is not None else None
@@ -261,25 +309,30 @@ def annuity_payment(payment: float, months: int, monthly_rate: float) -> float:
     return payment / annuity_factor(months, monthly_rate)
 
 
-def minimum_ask(value_of_payment, stay_value, bid, tolerance=1e-7):
-    """Find the minimum feasible payment for a monotone continuous value function.
+def minimum_ask(value_of_payment, stay_value, bid, tolerance=1e-7, *, breakpoints=(), lower=0.):
+    """Find the first acceptable payment, including inside a bounded window.
 
-    Bisection first locates the finite-valued domain when low offers imply insolvency.
-    None means no acceptable payment <= bid. A -inf stay value accepts the first
-    feasible offer (used only for forced-move cases).
+    Supply the ordered turning points for a nonmonotone valuation. On each
+    resulting interval the endpoints suffice to find the first crossing.
+    Affordability, unlike preference, always persists as payment increases.
     """
     # Bracketing and Brent's method revisit the same endpoints. A payment
     # value is deterministic for this tenant, destination and negotiation.
     value_of_payment = lru_cache(maxsize=None)(value_of_payment)
     bid = float(bid)
-    lower = 0.0
-    if bid < lower or not math.isfinite(value_of_payment(bid)):
-        return None
-    if value_of_payment(bid) < stay_value:
+    if bid < lower:
         return None
     low_value = value_of_payment(lower)
     if low_value >= stay_value and math.isfinite(low_value):
         return lower
+    for upper in (*breakpoints, bid):
+        high_value = value_of_payment(upper)
+        if math.isfinite(high_value) and high_value >= stay_value:
+            bid = upper
+            break
+        lower, low_value = upper, high_value
+    else:
+        return None
     if not math.isfinite(low_value):
         lo, hi = lower, bid
         for _ in range(100):
@@ -294,8 +347,9 @@ def minimum_ask(value_of_payment, stay_value, bid, tolerance=1e-7):
         if value_of_payment(lower) >= stay_value:
             return lower
     root = brentq(lambda payment: value_of_payment(payment) - stay_value,
-                  lower, bid, xtol=tolerance, rtol=1e-12)
-    # Return an acceptable side of the root rather than an offer just below Ask.
+                  lower, bid, xtol=tolerance, rtol=1e-15)
     if value_of_payment(root) < stay_value:
-        root = min(bid, root + tolerance)
+        root = min(bid, root + max(tolerance, 8 * math.ulp(root)))
+        if value_of_payment(root) < stay_value:
+            return float(bid)
     return float(root)

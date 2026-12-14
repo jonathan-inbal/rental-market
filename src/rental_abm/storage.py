@@ -126,7 +126,8 @@ class RunStore:
         self.ensure_table("new_leases.csv", ["month", "tenant_id", "apartment_id", "neighborhood_id",
                                               "rent", "quality", "regulated", "reason", "listing_wait", "market_priced"])
         self.ensure_table("renovation_starts.csv", ["month", "apartment_id", "landlord_id",
-                                                   "quality_gain", "project_type", "full_target", "cost", "completion_month", "occupied"])
+                                                   "quality_gain", "project_type", "full_target", "cost", "completion_month",
+                                                   "occupied", "advance_move_tenant_id"])
         if config.economy.renovation_evidence == "shared_profit":
             self.ensure_table("renovation_decisions.csv.gz", [
                 "month", "apartment_id", "landlord_id", "state", "current_quality", "quality_gain", "full_target",
@@ -136,7 +137,7 @@ class RunStore:
                 "as_is_ask", "as_is_first_probability", "as_is_own_rounds", "as_is_floor_failures", "as_is_peer_rounds",
                 "as_is_operating_pv", "as_is_exit_pv", "immediate_outside_pv", "comparison", "comparison_pv",
                 "construction_upkeep_pv", "construction_tax_pv", "project_operating_pv_after_bill", "project_exit_pv", "project_pv",
-                "reservation_hurdle_pv", "incremental_pv", "result"])
+                "reservation_hurdle_pv", "incremental_pv", "project_pv_upper_bound", "result"])
         # Empty cities still publish valid, header-only agent tables.
         self.ensure_table("tenants.csv", ["month", "tenant_id", "status", "arrival_month", "entry_month", "exit_month",
                          "regulated", "demographic_group", "information_score",
@@ -145,7 +146,8 @@ class RunStore:
                          "retirement_month", "demographic_exit_month", "priced_out_cause", "suburbs_nonspending_utility", "suburbs_utility", "suburbs_spending", "continuation_value", "value_change_from_initial"])
         self.ensure_table("apartments.csv", ["month", "apartment_id", "owner_id", "neighborhood_id",
                          "quality", "operating_cost", "maintenance_rent_surcharge", "eligible_for_stabilization", "regulated",
-                         "occupied", "tenant_id", "contract_rent", "last_rent", "last_charged_rent", "asking_rent", "estimated_market_rent",
+                         "occupied", "tenant_id", "contract_rent", "last_rent", "last_charged_rent", "awaiting_first_lease",
+                         "asking_rent", "estimated_market_rent",
                          "next_review_month", "available_from", "reserved", "withdrawn", "state", "renovation_end_month", "last_renovation_month",
                          "initial_renovation_eligible_month", "next_renovation_eligible_month",
                          "renovation_quality_gain", "last_degradation_month", "initial_wear_age_months",

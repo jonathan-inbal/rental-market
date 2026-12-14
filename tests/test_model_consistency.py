@@ -107,6 +107,27 @@ class ModelConsistency(TestCase):
         result=cash(np.zeros_like)
         np.testing.assert_allclose(result[:,0], [100.,2.,2.,20.,16.])
 
+    def test_discounted_bills_and_early_vacancy_states(self):
+        # Verify all five outputs at each date, including a change in condition
+        # and a review before the final price cut. No simulation step is needed.
+        rng = np.random.default_rng(186)
+        for n, term in ((12, 12), (15, 12), (36, 12), (40, 3), (120, 12), (240, 12)):
+            bills = rng.random((n, 4))
+            caps = np.array([75., 95., 110., 120.])
+            stages = np.array([1., 1., .9, .9, .855])
+            offers = [RelettingTerms(0, 120., 70., 150., lambda r: np.where(r > 95., .04, .34), .25),
+                      RelettingTerms(n//2, 105., 71., 112., lambda r: np.full_like(r, .12), .30)]
+            for review in (1, 4):
+                args = (n, term, .71, .994, offers, caps, stages, review, 6., True, bills)
+                actual = successor_spells.successor_calendar(*args)
+                with patch.object(successor_spells, "fill_spell_period", None), patch.object(
+                        successor_spells, "discount_bills", None):
+                    expected = successor_spells.successor_calendar(*args)
+                np.testing.assert_array_equal(actual, expected)
+        if successor_spells.discount_bills is not None:
+            with self.assertRaises(ValueError):
+                successor_spells.discount_bills(bills, np.zeros((n, 4)), .995)
+
     def test_information_override_and_welfare_decomposition(self):
         e=replace(config().economy, landlord_information_rule="uniform", landlord_information_min=1., landlord_information_max=1.)
         owner=SimpleNamespace(id="L",information_score=.31)

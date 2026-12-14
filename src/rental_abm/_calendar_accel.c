@@ -62,6 +62,44 @@ done:
     Py_RETURN_NONE;
 }
 
+/* Discount the four monthly withdrawal exposures in chronological storage.
+   Use the same addition followed by multiplication as the NumPy fallback. */
+static PyObject *discount_bills(PyObject *self, PyObject *args)
+{
+    PyObject *bills_object, *out_object;
+    Py_buffer bills = {0}, out = {0};
+    double v;
+    if (!PyArg_ParseTuple(args, "OOd:discount_bills", &bills_object, &out_object, &v))
+        return NULL;
+    int flags = PyBUF_C_CONTIGUOUS | PyBUF_FORMAT;
+    if (PyObject_GetBuffer(bills_object, &bills, flags) < 0)
+        return NULL;
+    if (PyObject_GetBuffer(out_object, &out, flags | PyBUF_WRITABLE) < 0)
+        goto done;
+    if (bills.ndim != 2 || out.ndim != 2 ||
+        bills.shape[1] != 4 || out.shape[1] != 4 || out.shape[0]-1 != bills.shape[0] ||
+        strcmp(bills.format, "d") != 0 || strcmp(out.format, "d") != 0 ||
+        bills.itemsize != sizeof(double) || out.itemsize != sizeof(double) ||
+        (uintptr_t)bills.buf % sizeof(double) || (uintptr_t)out.buf % sizeof(double)) {
+        PyErr_SetString(PyExc_ValueError, "expected n by 4 bills and (n+1) by 4 discounted doubles");
+        goto done;
+    }
+    const double *cost = bills.buf;
+    double *pv = out.buf;
+    for (Py_ssize_t t = bills.shape[0]; t-- > 0;) {
+        for (int j = 0; j < 4; ++j) {
+            Py_ssize_t k = 4*t+j;
+            pv[k] = v * (cost[k] + pv[k+4]);
+        }
+    }
+done:
+    PyBuffer_Release(&out);
+    PyBuffer_Release(&bills);
+    if (PyErr_Occurred())
+        return NULL;
+    Py_RETURN_NONE;
+}
+
 /* The final axis holds receipts, withdrawn months, indexed withdrawn months,
    fixed upkeep while withdrawn, and operating bills avoided by withdrawal. */
 static PyObject *fill_spell_period(PyObject *self, PyObject *args)
@@ -96,8 +134,23 @@ static PyObject *fill_spell_period(PyObject *self, PyObject *args)
     for (Py_ssize_t t=end; t-- > start;) {
         for (Py_ssize_t k=0; k<caps*5; k++)
             future[t*caps*5+k] = renew*(retention*future[(t+term)*caps*5+k]+release*opening[(t+term+1)*caps*5+k]);
+        /* A successor cannot enter vacancy until a full term and one
+           release month have elapsed. Only future cash is needed earlier. */
+        if (t <= term) continue;
         for (Py_ssize_t o=0; o<origins; o++) {
-            for (Py_ssize_t age=0; age<ages; age++) {
+            /* Before the condition changed, an older listing could have
+               opened at the latest in month start-1. A new listing can
+               open no earlier than both start and the first turnover.
+               Values after the last scheduled change use the final age. */
+            Py_ssize_t earliest = 0, stop = t-term;
+            if (o+1 < origins) {
+                earliest = t-start+1;
+                if (earliest >= ages) earliest = ages-1;
+            } else if (t-start+1 < stop) {
+                stop = t-start+1;
+            }
+            if (stop > ages) stop = ages;
+            for (Py_ssize_t age=earliest; age<stop; age++) {
                 for (Py_ssize_t cap=0; cap<caps; cap++) {
                     Py_ssize_t ix=(o*ages+age)*caps+cap;
                     const double *offer=terms+4*ix;
@@ -133,6 +186,7 @@ done:
 }
 
 static PyMethodDef methods[] = {
+    {"discount_bills", discount_bills, METH_VARARGS, "Discount monthly withdrawal exposures."},
     {"fill_cap_period", fill_period, METH_VARARGS, "Value one lease calendar period at its inherited rent cap."},
     {"fill_spell_period", fill_spell_period, METH_VARARGS, "Value vacancy-age and tenure transitions during a condition period."},
     {NULL, NULL, 0, NULL}

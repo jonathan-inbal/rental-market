@@ -90,11 +90,20 @@ def commute_minutes(city, tenant, apartment_id, month=None):
     return city.commute_times[home][tenant.work_neighborhood_id]
 
 
+def commute_weight(minutes, alpha, strength):
+    scaled_time = strength * (minutes / 60)
+    return (1 - alpha) * (1 - 1 / (1 + scaled_time))
+
+
 def commute_disutility(minutes, alpha, income, reference, strength, sensitivity):
     """Disutility for one household across scalar or array-valued journey times."""
-    scaled_time = strength * (minutes / 60)
-    time_weight = 1 - 1 / (1 + scaled_time)
-    return (1 - alpha) * time_weight * math.log1p(sensitivity * income / reference)
+    return commute_weight(minutes, alpha, strength) * math.log1p(sensitivity * income / reference)
+
+
+def commute_reference(city, economy):
+    if economy.income_reference_mode == "current":
+        return city.current_mean_income
+    return getattr(city, "utility_income_reference", None) or city.current_mean_income
 
 
 def commute_penalty(city, tenant, apartment_id, total_monthly_income, economy, month=None):
@@ -107,9 +116,7 @@ def commute_penalty(city, tenant, apartment_id, total_monthly_income, economy, m
         return 0.0
     minutes = commute_minutes(city,tenant,apartment_id,month)
     income = max(0.0,total_monthly_income)
-    reference = getattr(city, "utility_income_reference", None)
-    if reference is None or economy.income_reference_mode == "current":
-        reference = city.current_mean_income
+    reference = commute_reference(city, economy)
     if reference is None or reference <= 0:
         reference = income if income > 0 else 1.0
     return commute_disutility(minutes, tenant.alpha, income, reference, economy.commute_utility_strength,

@@ -5,7 +5,9 @@ from functools import cached_property
 
 from .condition_curves import CurveBatch
 from .landlord_profit import RentForecast, Value, active_pv, annuity, prorated_annuity
+from .maintenance import cost_at_quality
 from .opening_rent import exceeds_wait_limit
+from .policies.stabilized import Stabilized
 from .renovations import Project, RenovationOption, possible_projects, project_constraint, renovation_eligible_month, wear_clock_origin, worn_quality
 
 
@@ -213,12 +215,10 @@ class UnvaluedProject:
     reason: str
 
 
-def feasible_alternatives(values, project):
-    """Compare only executable alternatives. A mandatory future review is already in each rental path."""
-    if values.dormant and not values.observed:
-        return UnvaluedProject("no_market_evidence")
-    as_is = values.as_is(project.horizon)
-    outside = values.outside(project.horizon) if values.dormant or values.can_withdraw_now else None
+def _alternatives(values, horizon):
+    """Both the screen and the full decision must use the same executable benchmark."""
+    as_is = values.as_is(horizon)
+    outside = values.outside(horizon) if values.dormant or values.can_withdraw_now else None
     best = as_is
     if outside is not None:
         # A direct entry must also pass the ordinary admission review at its own horizon.
@@ -227,6 +227,14 @@ def feasible_alternatives(values, project):
         elif values.dormant and (not values.direct_entry.observed or not values.direct_entry.feasible
                                  or values.direct_entry.gain < 0):
             best = outside
+    return as_is, outside, best
+
+
+def feasible_alternatives(values, project):
+    """Compare only executable alternatives. A mandatory future review is already in each rental path."""
+    if values.dormant and not values.observed:
+        return UnvaluedProject("no_market_evidence")
+    as_is, outside, best = _alternatives(values, project.horizon)
     improved = values.renovated(project)
     total = improved.operating + improved.outside_use
     reason = None
@@ -351,6 +359,44 @@ def buyout_uses(appraisal, unit, renewal):
     return options, release, no_deal
 
 
+def _screen_capped_projects(values, projects):
+    """Skip curve fitting only when even the best possible cash stream loses.
+
+    Original stock with a flat inherited ceiling can never collect more than
+    that ceiling. The condition schedule attains its cheapest upkeep at 10
+    and its largest habitable outside-use basis at the minimum condition.
+    Allow the better of these two outcomes every month, with no downtime
+    after handover and no construction bills. The invoice is unavoidable.
+    """
+    app, unit = values.app, values.unit
+    e, p = app.economy, app.pricing
+    if (type(app.policy) is not Stabilized or not unit.stabilized or unit.is_reserve
+            or unit.awaiting_first_lease or app.policy.annual_cap != 0
+            or not p.uses_tenancy_calendar or p.successor_vacancy_rule != "listing_calendar"
+            or e.inflation_rate != 0 or e.tax_rate != 0 or e.maintenance_cost_model != "condition"
+            or e.maintenance_quality_sensitivity < 0 or unit.quality < e.minimum_quality
+            or e.minimum_quality < 1 or e.renovation_cost_rule != "fixed"
+            or values.share is None or values.share < 0 or (values.dormant and not values.observed)):
+        return projects
+    minimum_bill = cost_at_quality(unit, 10., e) - unit.maintenance_rent_surcharge
+    maximum_basis = cost_at_quality(unit, e.minimum_quality, e) - unit.maintenance_rent_surcharge
+    monthly = max(0., unit.last_rent - minimum_bill, values.share*maximum_basis - e.withdrawn_monthly_cost)
+    v = e.monthly_discount_factor
+    keep = []
+    for project, record in projects:
+        _, _, best = _alternatives(values, project.horizon)
+        delay = values.notice + project.duration
+        bound = monthly*(annuity(project.horizon, v) - annuity(delay, v)) - project.cost*v**values.notice
+        # Value close calls in full, including ties and floating-point noise.
+        if bound < best.total - .01:
+            if record is not None:
+                record.update(result="dominated_by_npv_bound", project_pv_upper_bound=bound,
+                              comparison=best.name, comparison_pv=best.total)
+        else:
+            keep.append((project, record))
+    return keep
+
+
 def _investment_menu(appraisal, unit, notice, audit, *, screen_cash=True):
     e, month = appraisal.economy, appraisal.city.month
     values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](appraisal, unit, notice)
@@ -370,6 +416,11 @@ def _investment_menu(appraisal, unit, notice, audit, *, screen_cash=True):
             audit[unit.id, project.gain, project.full_target] = record
         if not reason:
             projects.append((project, record))
+    # Apply before the shared curve batch, and never assume custom rules
+    # obey the standard cash-flow bound.
+    if (projects and e.renovation_npv_screening and type(values) is DiscountedInvestment
+            and INVESTMENT_DECISIONS[e.renovation_decision_rule].project is feasible_alternatives):
+        projects = _screen_capped_projects(values, projects)
     return values, projects
 
 

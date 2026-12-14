@@ -165,14 +165,15 @@ def load_city(cfg, *, consumption=None):
         landlords[a.owner_id].apartment_ids.append(a.id)
         if cfg.run.initialization == "matching":
             a.available_from = 0
+            a.original_awaiting_first_lease = a.last_charged_rent is None
     apply_rental_quality_floor(city, cfg.economy.rental_quality_floor)
-    # In a synthetic empty city, last_rent seeds the first perpetual-policy ceiling.
-    # Compute it after repricing the whole stock's upkeep and before the first posting.
+    # Seed the price estimate after repricing upkeep. Only a signing creates a rent cap.
     if (cfg.run.initialization == "matching" and
             (cfg.run.initial_rent_mode == "condition_premium" or
              cfg.economy.maintenance_cost_model in ("condition", "banded") or cfg.economy.renovation_cost_rule == "fixed")):
         for unit_id, target in initial_unit_rents(apartments, cfg.run).items():
-            apartments[unit_id].last_rent = target
+            if apartments[unit_id].awaiting_first_lease:
+                apartments[unit_id].last_rent = target
     if cfg.run.units_per_landlord is not None:
         assign_ownership(city, cfg.run.units_per_landlord, cfg.run.seed)
     if consumption is None:

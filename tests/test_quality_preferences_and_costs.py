@@ -102,7 +102,7 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(restored.quality_income_ratios, before)
             self.assertEqual(restored.tenants["T1"].quality_center_offset, sim.city.tenants["T1"].quality_center_offset)
 
-    def test_seeded_tastes_and_monotone_compensation(self):
+    def test_seeded_tastes_and_full_condition_weight(self):
         stub = SimpleNamespace(config=self.cfg)
         first = replace(self.tenant)
         for tenant in (self.tenant, first):
@@ -113,12 +113,12 @@ class QualityTests(unittest.TestCase):
         other = replace(first, id="entrant", quality_center_offset=None)
         Simulation._initialize_preferences(stub, other)
         self.assertNotEqual(other.quality_center_offset, first.quality_center_offset)
-        for alpha in (.1, .35, .8, .99):
+        alphas = np.array([.1, .35, .8, .99])
+        np.testing.assert_array_equal(self.rule.quality_curve.amplitude(alphas), 3 * alphas)
+        for alpha in alphas:
             tenant = replace(first, alpha=alpha)
-            for q in (1., 3., 10.):
-                scores = [self.rule.with_income(tenant, y-1300., q, {}, y) -
-                          (1-alpha)*np.log1p(y/6000.) for y in np.geomspace(1301., 1e6, 80)]
-                self.assertTrue((np.diff(scores) > 0).all())
+            for income in (1301., 6000., 12000., 1e6):
+                self.assertEqual(self.rule.terms(tenant, income).quality, 3 * alpha)
 
     def test_matched_welfare_revalues_center_for_city_and_suburbs(self):
         with TemporaryDirectory() as tmp:

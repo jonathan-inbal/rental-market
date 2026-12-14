@@ -54,16 +54,103 @@ def _window_totals(summary, folder, first, last):
     return pd.DataFrame(rows)
 
 
+def save_grouped_surplus(summary, folder, manifest):
+    """One stack per policy within each immigration rate, all at the same information score."""
+    shares = manifest["stabilized_shares"]
+    policies = ["free_market", "stabilized", "stabilized_full", "buyout_reset_half", "buyout_reset"]
+    rates = sorted(manifest["immigration_rates"])
+    grid = pd.MultiIndex.from_product([rates, policies], names=["immigration_rate", "scenario"])
+    actual = pd.MultiIndex.from_frame(summary[grid.names])
+    if (not actual.is_unique or set(grid) != set(actual) or set(policies) != set(shares)
+            or not summary.information_score.eq(manifest["information_score"]).all()
+            or not summary.seed.eq(manifest["seed"]).all()):
+        raise ValueError("Expected one run per rate and standard policy with common information and seed")
+    first, last = _surplus_window(manifest)
+    if first > last:
+        raise ValueError("Grouped surplus requires at least one month after burn-in")
+    windows = [(first, "surplus_by_immigration")]
+    if last - first + 1 > 120:
+        windows.append((last - 119, "surplus_by_immigration_final_120"))
+    names = sweep_policy_names(shares)
+    ordered = summary.set_index(grid.names).loc[grid].reset_index()
+    output = folder / "plots"
+    output.mkdir(exist_ok=True)
+    for start, stem in windows:
+        totals = _window_totals(ordered, folder, start, last)
+        totals["policy"] = totals.scenario.map(names)
+        totals.to_csv(output / f"{stem}.csv", index=False)
+        _plot_grouped_surplus(totals, rates, policies, manifest, output / stem)
+
+
+def _plot_grouped_surplus(totals, rates, policies, manifest, output):
+    """Use the comparison palette and a separate marker for the sum, including signed components."""
+    shares = manifest["stabilized_shares"]
+    def label(policy):
+        if policy == "free_market":
+            return "Free\nmarket"
+        rule = "reset" if policy.startswith("buyout_") else "cap"
+        return f"{shares[policy]:.0%}\n{rule}"
+
+    count = len(policies)
+    centers = np.arange(len(rates)) * (count + 1.1)
+    x = (centers[:, None] + np.arange(count) - (count - 1) / 2).ravel()
+    cs, ps, total = (totals[key].to_numpy() / 1e6 for key in
+                     ("consumer_surplus", "producer_surplus", "social_surplus"))
+    fig, ax = plt.subplots(figsize=(max(10, 3.3 * len(rates)), 8.4))
+    fig.subplots_adjust(left=.075, right=.985, top=.79, bottom=.23)
+    ink, muted = "#20364A", "#475E71"
+    fig.text(.075, .922, "Social surplus by immigration rate and rental policy",
+             fontsize=22, color=ink, weight="bold")
+    row = totals.iloc[0]
+    fig.text(.075, .872, f"Cumulative months {row.first_month}–{row.last_month}   ·   "
+             f"Tenant and landlord information {row.information_score:.0%}   ·   Seed {row.seed}",
+             fontsize=12, color=muted)
+    for middle in (centers[:-1] + centers[1:]) / 2:
+        ax.axvline(middle, color="#D0DAE1", lw=.9, zorder=0)
+    ax.set_axisbelow(True)
+    ax.grid(axis="y", color="#E2E8EC")
+    ax.spines[:].set_visible(False)
+    ax.axhline(0, color=muted, lw=.9)
+    ax.bar(x, cs, .78, color="#326B92", label="Consumer surplus")
+    ax.bar(x, ps, .78, bottom=np.where(cs * ps >= 0, cs, 0), color="#E69F47", label="Producer surplus")
+    ax.scatter(x, total, marker="D", s=21, color=ink, zorder=3, label="Total social surplus")
+    for xpos, amount in zip(x, total, strict=True):
+        ax.annotate(f"{amount:,.1f}", (xpos, amount), xytext=(0, 7 if amount >= 0 else -7),
+                    textcoords="offset points", ha="center", va="bottom" if amount >= 0 else "top",
+                    fontsize=9, weight="bold", color=ink)
+    ax.set_ylabel("Millions of model dollars", color=muted, labelpad=10)
+    ax.set_xticks(x, [label(k) for k in policies] * len(rates))
+    ax.tick_params(length=0, pad=7, colors=ink, labelsize=9)
+    ax.set_xlim(x.min() - .8, x.max() + .8)
+    ax.margins(y=.12)
+    for center, rate in zip(centers, rates, strict=True):
+        ax.text(center, -.136, f"{rate:.0%}", transform=ax.get_xaxis_transform(),
+                ha="center", fontsize=14, weight="bold", color=ink)
+    ax.legend(loc="lower left", bbox_to_anchor=(0, 1.01), ncol=3, borderaxespad=0, frameon=False)
+    fig.text(.53, .105, "Annual potential immigration rate", ha="center", fontsize=12, color=ink)
+    fig.text(.075, .051, "Percentages on bars indicate stabilized coverage.    "
+             "Cap = perpetual stabilization without buyouts.    Reset = buyouts with vacancy resets.",
+             fontsize=10, color=muted)
+    save_figure(fig, output)
+
+
 def save_welfare_surface(summary, folder, manifest):
     """Regenerate the surface directly from the saved household and owner welfare accounts."""
     first, last = _surplus_window(manifest)
     if first > last:
         raise ValueError("The requested surface has no months after the settling period")
     totals = _window_totals(summary, folder, first, last)
-    return _plot_welfare_surface(totals, folder, manifest)
+    result = _plot_welfare_surface(totals, folder, manifest)
+    # Alongside the entire post-settling account, show the standard final
+    # 120-month window without repeating a single simulation.
+    if manifest.get("surplus_window") is None and last - first + 1 > 120:
+        recent = dict(manifest, surplus_window=[last - 119, last])
+        totals = _window_totals(summary, folder, last - 119, last)
+        _plot_welfare_surface(totals, folder, recent, stem="welfare_surface_final_120")
+    return result
 
 
-def _plot_welfare_surface(totals, folder, manifest):
+def _plot_welfare_surface(totals, folder, manifest, *, stem="welfare_surface"):
     rates, scores = manifest["immigration_rates"], manifest["information_scores"]
     # Older single-policy surface archives store a scalar policy and coverage.
     if "scenarios" in manifest:
@@ -84,7 +171,7 @@ def _plot_welfare_surface(totals, folder, manifest):
     results = indexed.reindex(expected)
     columns = ["seed", "scenario", "information_score", "immigration_rate", "first_month", "last_month",
                "consumer_surplus", "producer_surplus", "social_surplus"]
-    results.reset_index().to_csv(folder / "welfare_surface.csv", columns=columns, index=False)
+    results.reset_index().to_csv(folder / f"{stem}.csv", columns=columns, index=False)
 
     names = sweep_policy_names(shares)
     first, last = _surplus_window(manifest)
@@ -95,8 +182,10 @@ def _plot_welfare_surface(totals, folder, manifest):
     norm = Normalize(low-pad, high+pad)
     cols = min(3, len(policies))
     rows = (len(policies)+cols-1)//cols
-    fig = plt.figure(figsize=(6.4*cols+1., 5.4*rows+1.4))
-    fig.subplots_adjust(left=.035, right=.94, bottom=.15, top=.79, wspace=.28, hspace=.4)
+    single = len(policies) == 1
+    fig = plt.figure(figsize=(10., 8.6) if single else (6.4*cols+1., 5.4*rows+1.4))
+    fig.subplots_adjust(left=.035, right=.94, bottom=.135 if single else .15, top=.815 if single else .79,
+                        wspace=.28, hspace=.4)
     fig.text(.05, .94, "Social welfare by information and immigration", fontsize=19, weight="bold", color="#243449")
     fig.text(.05, .875, f"Cumulative consumer and producer surplus  ·  Months {first}–{last}  ·  Seed {manifest['seed']}",
              fontsize=11, color="#465668")
@@ -106,7 +195,8 @@ def _plot_welfare_surface(totals, folder, manifest):
         ax = fig.add_subplot(rows, cols, i, projection="3d")
         ax.plot_surface(x, y, z, cmap="viridis", norm=norm, edgecolor="#355661", linewidth=.65,
                         alpha=.86, rcount=len(rates), ccount=len(scores))
-        ax.scatter(x.ravel(), y.ravel(), z.ravel(), s=20, color="#152C39", depthshade=False)
+        ax.scatter(x.ravel(), y.ravel(), z.ravel(), s=28 if single else 20, color="#152C39",
+                   edgecolor="white", linewidth=.6, depthshade=False)
         ax.set_title(names[policy], fontsize=12, fontweight="bold")
         ax.set_xticks(scores, [f"{s*100:g}%" for s in scores])
         ax.set_yticks(100*np.asarray(rates), [f"{r*100:g}%" for r in rates])
@@ -120,7 +210,68 @@ def _plot_welfare_surface(totals, folder, manifest):
     if len(policies) > 1:
         caption += " Panels use the same welfare scale."
     fig.text(.05, .06, caption, color="#465668", fontsize=10)
-    return save_figure(fig, folder / "welfare_surface", source=folder)
+    surface = save_figure(fig, folder / stem, source=folder)
+    if single:
+        save_welfare_curves(results.reset_index(), folder, manifest, suffix=stem.removeprefix("welfare_surface"))
+    return surface
+
+
+def save_welfare_curves(points, folder, manifest, *, suffix=""):
+    """Read a single policy's surface in both directions without fitting or averaging points."""
+    if "scenarios" in manifest:
+        policy, = manifest["scenarios"]
+        shares = manifest["stabilized_shares"]
+    else:
+        policy = manifest["scenario"]
+        shares = {policy: manifest["stabilized_share"]}
+    if (points.empty or not points.scenario.eq(policy).all() or not points.seed.eq(manifest["seed"]).all()
+            or len(points[["first_month", "last_month"]].drop_duplicates()) != 1):
+        raise ValueError("Welfare curves require one policy, seed and reporting window")
+    grid = points.pivot(index="immigration_rate", columns="information_score", values="social_surplus").sort_index()
+    grid = grid.sort_index(axis=1) / 1e6
+    if (list(grid.index) != sorted(manifest["immigration_rates"])
+            or list(grid.columns) != sorted(manifest["information_scores"])
+            or not np.isfinite(grid.to_numpy()).all()):
+        raise ValueError("Missing or unexpected welfare surface points")
+    row = points.iloc[0]
+    subtitle = (f"{sweep_policy_names(shares)[policy]}   ·   Cumulative months "
+                f"{row.first_month}–{row.last_month}   ·   Seed {row.seed}")
+    views = [
+        ("information", grid, "Tenant and landlord information", "Annual potential immigration"),
+        ("immigration", grid.T, "Annual potential immigration", "Tenant and landlord information"),
+    ]
+    for name, panels in [("by_information", views[:1]), ("by_immigration", views[1:]), ("curves", views)]:
+        paired = len(panels) == 2
+        fig, axes = plt.subplots(1, len(panels), figsize=(16 if paired else 10.8, 7.2), sharey=True, squeeze=False)
+        left = .072 if paired else .105
+        fig.subplots_adjust(left=left, right=.975, top=.725, bottom=.15, wspace=.07)
+        title = ("Two views of total social welfare" if paired else
+                 f"Total social welfare by {panels[0][0]} level")
+        fig.text(left, .916, title, fontsize=21, weight="bold", color="#20364A")
+        fig.text(left, .856, subtitle, fontsize=11, color="#475E71")
+        for ax, (_, frame, horizontal, series) in zip(axes[0], panels, strict=True):
+            _plot_welfare_curves(ax, frame, horizontal, series)
+        axes[0, 0].set_ylabel("Social welfare ($ millions)", fontsize=11, labelpad=11, color="#20364A")
+        save_figure(fig, folder / "plots" / f"welfare_{name}{suffix}", source=folder)
+
+
+def _plot_welfare_curves(ax, frame, horizontal, series):
+    colors = ("#1C5681", "#C66116", "#008170", "#9A3C84", "#B63D4A", "#5647AB")
+    markers = ("o", "s", "^", "D", "P", "X")
+    for i, (level, values) in enumerate(frame.iterrows()):
+        ax.plot(frame.columns, values, color=colors[i % len(colors)], marker=markers[i % len(markers)],
+                label=f"{100*level:g}%", linewidth=2.1, markersize=8, markeredgecolor="white", markeredgewidth=.85)
+    ax.legend(title=series, ncol=min(len(frame), 6), loc="lower center", bbox_to_anchor=(.5, 1.01),
+              fontsize=10, title_fontsize=10, columnspacing=1.2, frameon=False, borderaxespad=0)
+    ax.set_xticks(frame.columns, [f"{100*x:g}%" for x in frame.columns])
+    ax.set_xlabel(horizontal, labelpad=11, fontsize=11, weight="bold", color="#20364A")
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda amount, _: f"{amount:,.5g}"))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=7))
+    ax.margins(x=.045, y=.085)
+    ax.set_axisbelow(True)
+    ax.tick_params(length=0, pad=8, labelsize=10, colors="#344C61")
+    ax.grid(axis="y", color="#DCE4EB")
+    ax.spines[:].set_visible(False)
 
 
 def save_sweep_reports(summary, experiment, manifest, *, batch_plots=True):

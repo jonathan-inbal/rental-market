@@ -195,8 +195,9 @@ def comparison_config(parser, args):
     return cfg, shared_initialization
 
 
-def main():
-    parser, args, standard_test = parse_experiment_args(sys.argv[1:])
+def main(argv=None, *, publish_latest=True):
+    """Run a standard comparison and return its folder to experiment launchers."""
+    parser, args, standard_test = parse_experiment_args(sys.argv[1:] if argv is None else argv)
     if args.workers is not None and args.workers < 1:
         parser.error("--workers must be positive")
     workers = min(args.workers or available_cpus(), len(args.scenarios))
@@ -313,10 +314,12 @@ def main():
     manifest["status"] = "completed"
     manifest["elapsed_seconds"] = perf_counter()-started
     write_json(experiment / "experiment.json", manifest)
-    write_json(root/"latest_comparison.json",dict(experiment_directory=str(experiment.resolve()),
-        package_version=__version__,source_config=str(args.config.resolve()),
-        summary=str((experiment/"summary.csv").resolve()),plots=str((experiment/"plots").resolve())))
+    if publish_latest:
+        write_json(root/"latest_comparison.json",dict(experiment_directory=str(experiment.resolve()),
+            package_version=__version__,source_config=str(args.config.resolve()),
+            summary=str((experiment/"summary.csv").resolve()),plots=str((experiment/"plots").resolve())))
     print(f"Saved experiment: {experiment} ({manifest['elapsed_seconds']:.2f} seconds)")
+    return experiment
 
 
 if __name__ == "__main__":

@@ -127,6 +127,9 @@ class Apartment:
     minimum_rental_quality: float = 1.  # Stored with the city so replay uses the same eligibility rule.
     construction_cost_rule: str = DEFAULT_RENOVATION_OPERATING_COST_RULE
     last_charged_rent: float | None = None  # Recorded at paid settlement. An opening quote is not a charge.
+    # Assigned inputs and legacy checkpoints can contain an actual prior contract.
+    # In a newly matched city last_rent starts as a price estimate instead.
+    original_awaiting_first_lease: bool = False
 
     def __post_init__(self, construction_upkeep):
         if construction_upkeep is not None:
@@ -146,6 +149,10 @@ class Apartment:
     @property
     def is_reserve(self):
         return self.reserve_stock or self.reserve_value is not None
+
+    @property
+    def awaiting_first_lease(self):
+        return self.reserve_first_lease_month is None if self.is_reserve else self.original_awaiting_first_lease
 
     @property
     def reservation_profit(self):

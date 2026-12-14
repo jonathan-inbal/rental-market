@@ -27,7 +27,7 @@ The active `shared_profit` rule estimates rent from local condition-specific ask
 
 At expiry the owner values a buyout followed by reletting or a feasible renovation against keeping the incumbent. The largest bid must leave cash for the turnover fee and the invoice for the proposed use. After tenants negotiate, each landlord ranks the alternatives at the actual agreed payments alongside renovations on existing units and reserve conversions. The landlord funds as many positive incremental NPVs as remaining cash and available properties allow, in descending order. [Equations and monthly funding sequence](landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
 
-The tenant chooses the best visible relocation at the landlord’s funded maximum, solves for the least compensation that makes that relocation worthwhile, and settles halfway between the two amounts. Both sides of the tenant’s comparison use the offered lease term under `housing_forecast_rule = "lease_term"` and `buyout_tenant_forecast = "standard"`. The monthly installment is the lump sum divided by the 240-month annuity factor. It continues for 20 years and affects subsequent decisions as income.
+The tenant first ranks visible destinations at the funded maximum and normally settles halfway between the lowest acceptable payment and that maximum. The [buyout rule](#buyouts) also checks for smaller acceptable offers when utility reverses. Both sides of the tenant’s comparison use the offered lease term under `housing_forecast_rule = "lease_term"` and `buyout_tenant_forecast = "standard"`. The monthly installment is the lump sum divided by the 240-month annuity factor. It continues for 20 years and affects subsequent decisions as income.
 
 The standard comparison designates 0%, 50% or 100% of units according to policy. [Preset comparison](../README.md#install-and-run)
 
@@ -110,7 +110,9 @@ Let `x = log(Y / Y_ref)`, `h = log(P95 / mean)`, and `j = log(P99 / mean)`, usin
 
 This interpolates in log income and extends the outer segments beyond the anchors. The initial search uses source incomes, then checks the provisional residents. The completed opening city saves the two percentile ratios in its state. With the standard indexed reference income, this keeps the calibration fixed in real terms. An empty or tied sample without three distinct ordered income knots uses ratios of 1, 2 and 3. Active buyout payments count toward income when evaluating city and suburban options.
 
-The default softness `s` is 2. The nominal weight is `quality_utility_strength × alpha` with strength 3. To keep compensation valuable even for a low-quality home, the effective weight `A` is capped at `max(0, beta_c - J) (1-alpha) s / max(b1,b2)` when the spending margin and at least one slope are positive. Experimental settings with a spending coefficient below the commute bound lack the income-monotonicity guarantee and retain the nominal quality weight. Here `J = x_max / (1 + x_max)` for an income-sensitive commute penalty, where `x_max` is the longest modeled commute in hours times its disutility strength. Otherwise `J = 0`. This cap preserves the three income anchors. The quality slope is `A(c+s)/(q+s)²`. The same quality gain matters more at the bottom, and a higher center increases its value. The attribute origin is zero in the standard city and its income exponent defaults to one.
+The default softness `s` is 2. For `quality_weight_rule = "preference"`, the effective weight is exactly `A = quality_utility_strength × alpha`, with strength 3. Its ratio to the spending weight is `3α / [2(1−α)]`. The quality slope is `A(c+s)/(q+s)²`. The same quality gain matters more at the bottom, and a higher center increases its value. The attribute origin is zero in the standard city and its income exponent defaults to one.
+
+A household with α = 0.35 and 2,000 dollars left after expenses and rent would pay about 552 dollars more per month to improve condition from 3 to 7 at a neutral point of 2.5, holding other terms fixed. Historical results recorded before this change use their [archived coefficient](vacancy-and-condition-review.md) when read back.
 
 The earlier `log_premium` rule remains available for replay. Its quality contribution is `r^gamma alpha max(0, log(q/q_min))`. Saved tenant histories for the centered rule include the household's offset and its apartment quality for each resident month.
 
@@ -385,6 +387,8 @@ After withdrawal in month $w$, the unit can next qualify for direct re-entry or 
 
 ## Regulation and renewals
 
+A newly matched original and a converted reserve both have one market-priced first letting. A synthetic opening estimate, a posted price or an abandoned tentative month-zero assignment cannot set the legal ceiling. Under perpetual stabilization, the first signed rent establishes the ceiling and later signed rents carry the protection through turnover. A binding future reservation holds its agreed price until execution. The ordinary condition-based pricing rules apply on the first letting. The apartment history records `awaiting_first_lease` separately from the last rent charged. Assigned incumbents and supplied contract histories retain their existing rent.
+
 - Free market: unrestricted proposed rent at each annual review; rent is fixed between
   reviews by the baseline annual contract convention.
 - Stabilized: eligible units have a 12-month review schedule and a maximum increase
@@ -403,14 +407,20 @@ and advance that review date; do not raise the rent immediately on arrival.
 
 ## Buyouts
 
-The default offers buyouts at expiry. With the ordinary-choice no-deal rule, the tenant may already prefer to leave for no payment. If a payment is needed, the owner offers its funded maximum, the household searches its visible destinations at that maximum, and bargaining splits the interval between its minimum acceptable transfer and the maximum. A completed deal pays the agreed transfer plus the turnover cost from current landlord cash. The replacement tenant can lease the source unit starting the following month. [Landlord bid and lease timing](landlord-profit.md) · [Household negotiation](economic-review-implementation.md#buyout-bargaining)
+At expiry the household first tests the ordinary decision at zero payment. A household that would leave anyway moves without a buyout. Otherwise the same visible homes and the suburbs compete at the owner's funded maximum. If none improves on the zero-payment choice, check smaller payments at each destination's utility peaks and income thresholds. Select the highest improving value, using the same tie order as the ordinary menu. A home unaffordable even at the maximum can be skipped.
+
+A larger installment raises both spending and the household’s expected standard of condition. Utility can fall, then recover. The [income calculation](../src/rental_abm/decisions/income_paths.py) divides the payment range at the moving-cost threshold, condition-center limits, income knot and stationary points. It allows for expiring income streams within the lease. Scan the resulting intervals in increasing payment order for the earliest acceptable amount. Try the configured split (default 50%) between that ask and the actual maximum. If this split misses an improving range, apply the same share within the first continuous interval that beats the fallback by the utility tolerance. Verify the final payment using the original forecast. The bid, ask and cash commitment retain their distinct meanings. The buyout event records any interior offer or fallback bargaining interval.
+
+A funded deal pays the agreed transfer plus turnover cost from owner cash and releases the source for reletting or renovation. The household receives an installment over 240 months. The [owner bid](landlord-profit.md) and the [household calculation](../src/rental_abm/decisions/bargaining.py) use their own horizons.
+
+In matched welfare comparisons, start at the household's actual spending. If utility exceeds the reference, reduce spending until the first equality. If it falls short, increase spending until the first equality. Equal outcomes require zero compensation. This convention avoids jumping across another crossing. The rent-based surplus inverse continues to hold income fixed.
 
 ## Monthly event order
 
 1. Freeze owners' local information. Apply stream expirations, maintenance and income updates, demographic exits, wear, completed projects, periodic assessments and arrivals.
-2. Execute reserved moves. Withdraw eligible vacancies. Start previously announced construction, then evaluate vacant projects and next month's occupied projects. Set aside the construction cost for each new notice.
-3. Evaluate re-entry and reserve rights, post available listings, retrieve expiry quotes, send next month’s notices and update the suburban quote.
-4. Issue eligible buyout offers and record visible listings for adaptive learning. Shuffle the search pool. After households choose, update owner beliefs from observed commitments and review released units.
+2. Execute reserved moves. Start work already announced and evaluate eligible projects, including renovations of vacancies under review.
+3. Evaluate re-entry and reserve rights, post listings, retrieve expiry quotes, prepare notices and update the suburban quote. A vacancy pending withdrawal stays out of the search menu.
+4. Issue buyout offers and clear provisional choices in randomized order. Rank projects with the negotiated payments, fund commitments and withdraw pending units that received no work. Issue confirmed notices, complete the remaining searches, update owner beliefs and review released homes.
 5. Archive departures and rejections, refresh neighborhood statistics, then settle actual rents and operating costs.
 6. Check invariants and write event, agent, and aggregate observations.
 
@@ -478,6 +488,8 @@ construction starts, and the project expense is recorded once. Any resident
 still in the unit searches again that month. The `vacant_only` protection permits
 projects only after a unit is vacant. Stabilization rules still govern the rent
 after construction.
+
+Count one displacement at the start of work if the project ended an incumbent lease or the occupant already completed a forced move under that funded notice in the same month. The construction record separates physical occupancy at the start from an advance move. Negotiated buyouts, unrelated departures and projects on empty homes create no renovation displacement.
 
 Minor and intermediate projects add one and two quality points for $15,000 and $40,000. They take one and three months respectively and share a 120-month cooldown. A full renovation sets the completed apartment to a chosen higher integer quality from 4 through 10. It takes eight months for every target and has independent eligibility. Any unit below condition 1 requires a full renovation before listing. At exactly 1, direct rental and ordinary projects are physically eligible. A project starting in month $m$ returns to the market in $m+1$, $m+3$ or $m+8$, respectively. Full renovation leaves the ordinary-project clock intact.
 

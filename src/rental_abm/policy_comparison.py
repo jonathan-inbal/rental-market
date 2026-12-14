@@ -33,7 +33,7 @@ def opening_outcomes(path, cfg):
         return pd.DataFrame(columns=["month","tenant_id","hardship","u","y","r","ref","k","b","d","time","exponent","sensitivity","expense"])
     households.index.name = "tenant_id"
     e = cfg["economy"]
-    curve = QualityCurve.from_settings(e, initial.get("quality_income_ratios"), initial["commute_times"])
+    curve = QualityCurve.from_archive(e, initial)
     months = pd.read_csv(path/"monthly.csv").set_index("month")
     fields = ["month","tenant_id","status","utility","income","rent","apartment_quality","attachment_utility_bonus",
               "coethnic_utility_bonus","commute_minutes","neighborhood_attachment_utility_bonus"]
@@ -142,14 +142,15 @@ def paired_income_gain(outcomes, reference, *, after_month=None):
     expense, r = terms[-2:]
     if "quality_weight" in a:
         terms += tuple(a[list(QUALITY_FIELDS)].to_numpy(float).T)
-    spending = spending_for_utility(terms, goal, np.maximum(1., y-r-expense))
+    actual_spending = y-r-expense
+    spending = spending_for_utility(terms, goal, actual_spending)
     frame = pd.DataFrame(index=left.index)
     frame["valued_households"] = observed
     frame["policy_hardship_months"] = left.hardship
     frame["reference_hardship_months"] = right.hardship
     frame["unvalued_households"] = ~observed
     frame["realized_bundle_income_gain"] = np.nan
-    frame.loc[observed,"realized_bundle_income_gain"] = y-(r+expense+spending)
+    frame.loc[observed,"realized_bundle_income_gain"] = actual_spending-spending
     return frame.groupby(level="month").sum(min_count=1)
 
 

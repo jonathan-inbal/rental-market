@@ -4,6 +4,10 @@ The standard city uses discounted operating cash flows to set rents and appraise
 
 ## Current renewal and reletting rule
 
+The first lease on either stock is market-priced. The perpetual ceiling starts at the first signed rent. Until that signing, the ordinary asking-price ceiling still applies. Projecting this first tenancy also projects its subsequent protection. A vacancy reset permits market repricing on every turnover.
+
+An ask published before monthly capital allocation remains observable even if work starts later that month. It still enters the suburban price index and, where eligible, the local asking-price evidence. A cancellation for construction yields no match observation. The owner learns from actual matching outcomes. [Forecast accuracy by listing age and price gap](vacancy-and-condition-review.md)
+
 Under vacancy resets, the replacement listing uses the owner's visible local asks and new-lease signing prices from both stabilized and unregulated units of comparable condition. Under perpetual stabilization, the price evidence comes from peers with the same protection. The owner sends a binding renewal quote one month before expiry. In the standard city, `renewal_pricing_rule = "vacancy_parity"`, `opening_horizon_months = 36`, and `risk_discount = 0.02`. The renewal effective month starts the cash-flow comparison. The notice month's collections are common to both choices.
 
 The standard cash-flow rule is `pricing.cash_flow_rule = "tenancy_calendar"`. Let $v=(1+i)^{-1/12}$, where $i$ is the effective annual discount rate. For the opening or renewal under consideration, the expected discounted operating profit is
@@ -180,6 +184,10 @@ $$
 W=\sum_{j=1}^{K} S_j + S_K\frac{1-h_K}{h_K}+s.
 $$
 
+With constant $h>0$ and no further price or condition changes inside the projection, $W=(1-h)/h+s$. A zero hazard gives an infinite wait. When the initial vacancy spans a scheduled deterioration, the owner revises the cost floor, local asking ceiling and match probabilities using the new condition and decision-date information. Keep the elapsed vacancy age and apply only remaining markdowns. An infeasible price contributes no matches. Existing contracts and reservations keep their agreed rent.
+
+A review above the withdrawal threshold closes the unit to new commitments while the owner allocates capital. Its renovation bids still compete against other projects. Start construction if one wins. Otherwise complete withdrawal and draw the cooldown. A cooldown imposed in an earlier month remains binding.
+
 A match with immediate occupancy pays this month. A reserved move delays the first payment by one month. For a fixed 10% monthly chance and immediate move-ins, $W=9$ months. With a 20% chance it is four months. Continuing vacancies receive a fresh review every month. If there is no feasible asking price, $W$ is unbounded. The event log records each review, its prospective quote, the wait and the decision.
 
 The price optimizer, renewal replacement alternative and renovation appraisal apply the same review to each hypothetical ask. They hold today's market evidence fixed for that projection. A candidate whose surviving, still-vacant path would be withdrawn stops earning rent or incurring upkeep on that path. Paths that already found a tenant keep their signed-tenancy cash flows.
@@ -235,6 +243,22 @@ This term is zero when the projected wait review never triggers within the horiz
 Both the project and its alternative advance the subject's individual wear clock. Each scheduled tick lowers habitable quality by the configured loss, stopping at the quality floor. Condition already below the floor stays unchanged until a full renovation. It changes fixed upkeep immediately and changes the rent-based assessment on the next review with visible comparables. Wear during construction affects the condition delivered by an incremental project and can affect the assessment carried into handover. An ordinary upgrade adds to condition at handover. A full renovation sets the specified target at handover. Neither resets the wear clock. The owner uses only today's observable comparable rents and demand, evaluated at the future quality. Current tenant rent stays contracted across a wear tick. [Forecast calendar](../src/rental_abm/landlord_calendar.py)
 
 After withdrawal in month $w$, the unit can next qualify for direct re-entry or start a renovation in month $w+C$. Each withdrawal draws $C$ uniformly from the integers 6 through 18. Set the inclusive bounds with `pricing.withdrawal_cooldown_months = [6, 18]`, or supply one integer for a fixed delay. The model saves the eligibility month and uses the run seed, apartment ID and withdrawal month to reproduce the draw across policies. The usual profitability and funding checks apply once the delay expires. The clock applies to original rentals and previously admitted reserves. A never-admitted reserve remains eligible for its first investment decision. An opening snapshot with an undated withdrawal counts from month zero.
+
+### Screening perpetually stabilized upgrades
+
+The default setting is `economy.renovation_npv_screening = true`. For an original apartment with a signed, flat perpetual ceiling $R$, condition-based upkeep and zero tax and inflation, bound the monthly return by
+
+$$
+M = \max(0, R-F_{\min}, \rho F_{\max}-w).
+$$
+
+Here $\rho$ is the reservation share and $w$ is the monthly withdrawal charge. Derive the minimum and maximum habitable fixed costs from the unit’s cost basis. At standard settings these are \$400 and \$1,000. The bound grants the highest possible rent with the lowest upkeep, or the best possible withdrawn value, in every month after handover. It also waives any construction bills. A project with notice $b$, duration $d$, horizon $H$ and invoice $I$ therefore satisfies
+
+$$
+V_{\mathrm{project}} \le M[A(H)-A(b+d)]-v^b I.
+$$
+
+The code compares this upper bound with the exact best feasible alternative for the same horizon before fitting the target’s curve. A gap greater than one cent in the alternative’s favor rules out the project. Near ties, free-market and reset units, reserves, first lettings and unsupported rules receive full evaluation subject to the ordinary feasibility checks. Each skipped row retains `comparison_pv`, `project_pv_upper_bound` and the reason `dominated_by_npv_bound`. Exact rejected values remain empty. Set the switch to false for exhaustive appraisals.
 
 ### Annual reserve appraisals and monthly capital allocation
 

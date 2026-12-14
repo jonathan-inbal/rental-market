@@ -64,7 +64,8 @@ def monthly_metrics(city, policy, scenario, events, flows, *, withdrawn_monthly_
         vacancy_rate=1 - len(leases) / len(city.apartments) if city.apartments else None,
         withdrawn_count=withdrawn, renovating_count=renovating, active_apartment_count=active,
         renovation_costs=renovation_costs,
-        renovation_displacements=sum(ev.get("occupied", False) for ev in construction),
+        renovation_displacements=sum(bool(ev.get("occupied") or ev.get("advance_move_tenant_id"))
+                                     for ev in construction),
         demographic_exits=sum(ev.get("exit_status") == "demographic_exit" for ev in relocations),
         no_deal_voluntary_moves=sum(ev["would_move"] for ev in by_event["buyout_no_deal_choice"]),
         renovations_started=len(construction),

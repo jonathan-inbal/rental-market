@@ -45,7 +45,6 @@ class QualityCurve:
     base: float
     strength: float
     softness: float
-    spending_margin: float
     log_knot: float
     lower_slope: float
     upper_slope: float
@@ -55,6 +54,12 @@ class QualityCurve:
         if settings.get("quality_utility_rule", "log_premium") != "centered":
             return None
         base, p95, p99 = (settings[key] for key in ("quality_center_base", "quality_center_p95", "quality_center_p99"))
+        r95, r99 = ratios or (2., 3.)
+        args = (base, settings["quality_utility_strength"], settings["quality_utility_softness"],
+                log(r95), (p95-base)/log(r95), (p99-p95)/log(r99/r95))
+        if settings.get("quality_weight_rule") != "archived_bound":
+            return cls(*args)
+        # Reconstruct old, already recorded utilities only for pre-change archives.
         commute_bound = 0.
         if settings["commuting_enabled"] and settings["commute_income_sensitivity"] > 0:
             minutes = (max((v for row in commutes.values() for v in row.values()), default=0.) if commutes is not None
@@ -63,28 +68,35 @@ class QualityCurve:
                                 settings["suburbs_core_commute"]))
             x = settings["commute_utility_strength"] * minutes / 60.
             commute_bound = x / (1+x)
-        r95, r99 = ratios or (2., 3.)
-        return cls(base, settings["quality_utility_strength"], settings["quality_utility_softness"],
-                   max(0., settings["spending_utility_multiplier"] - commute_bound),
-                   log(r95), (p95-base)/log(r95), (p99-p95)/log(r99/r95))
+        return _ArchivedCurve(*args, max(0., settings["spending_utility_multiplier"] - commute_bound))
+
+    @classmethod
+    def from_archive(cls, settings, initial):
+        settings = {"quality_weight_rule": "archived_bound", **settings}
+        return cls.from_settings(settings, initial.get("quality_income_ratios"), initial["commute_times"])
 
     def amplitude(self, alpha):
-        # A bound on the income derivative safeguards the transfer solver. Keep
-        # the specified percentile centers exact even for extreme taste weights.
-        slope = max(self.lower_slope, self.upper_slope)
-        nominal = self.strength * alpha
-        if slope <= 0 or self.spending_margin <= 0:
-            # Under an experimental spending multiplier below the commute bound,
-            # even the original budget/commute utility lacks a monotonicity guarantee.
-            return nominal
-        limit = self.spending_margin * (1-alpha) * self.softness / slope
-        return min(nominal, limit) if np.isscalar(alpha) else np.minimum(nominal, limit)
+        return self.strength * alpha
 
     def center(self, offset, income_ratio):
         return quality_center(self.base + offset, self.lower_slope, self.upper_slope, self.log_knot, income_ratio)
 
     def contribution(self, quality, alpha, offset, income_ratio):
         return self.amplitude(alpha) * centered_quality(quality, self.center(offset, income_ratio), self.softness)
+
+
+@dataclass(frozen=True)
+class _ArchivedCurve(QualityCurve):
+    """Reproduce historical reports without changing new households' preferences."""
+    spending_margin: float
+
+    def amplitude(self, alpha):
+        nominal = super().amplitude(alpha)
+        slope = max(self.lower_slope, self.upper_slope)
+        if slope <= 0 or self.spending_margin <= 0:
+            return nominal
+        limit = self.spending_margin * (1-alpha) * self.softness / slope
+        return min(nominal, limit) if np.isscalar(alpha) else np.minimum(nominal, limit)
 
 
 class HousingTerms(NamedTuple):

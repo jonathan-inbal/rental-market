@@ -1,5 +1,54 @@
 # Immigration and information policy sweep
 
+## Experiment 1 · Five policies at 50% information
+
+```bash
+.venv/bin/python scripts/run_experiment_1.py --dry-run
+.venv/bin/python scripts/run_experiment_1.py --workers 10
+.venv/bin/python scripts/run_experiment_1.py --report-only "save/experiment 1"
+```
+
+The [Experiment 1 launcher](../scripts/run_experiment_1.py) calls the standard
+comparison once at each of 4%, 6%, 8%, 10% and 12% annual potential immigration.
+Every landlord, household and later applicant receives 50% information. The
+standard five policies share the matched opening city within each comparison.
+The launcher's standard seed (73129) and horizon (360 months) apply at all
+five rates. Ten simulation workers run two comparisons at a time.
+
+Each timestamped comparison retains its usual histories, policy reports and
+plots under `save/experiment 1/`. A later invocation creates a numbered sibling
+to preserve prior results. The parent `summary.csv` lists all 25 conditions.
+In `plots/`, `surplus_by_immigration` covers months 121–360 and
+`surplus_by_immigration_final_120` covers months 241–360. Each has PNG, PDF
+and CSV versions. The stacks show consumer and producer surplus. Diamonds mark
+their totals. Use `--report-only` with the saved parent path to redraw the
+charts from the monthly ledgers without simulating any new months.
+
+## Single-policy buyout surface
+
+```bash
+.venv/bin/python scripts/run_welfare_surface.py --dry-run
+.venv/bin/python scripts/run_welfare_surface.py --workers 10
+```
+
+The [launcher](../scripts/run_welfare_surface.py) sends one policy to the [shared sweep engine](../scripts/run_policy_sweep.py). The default is 100% stabilization with buyouts and vacancy resets (`buyout_reset`). Cross 3%, 5%, 7%, 9%, 11% and 13% annual potential immigration with 20%, 40%, 60%, 80% and 100% information. Each of the 30 conditions uses one worker, with up to ten running at once by default. Seed 73129 applies throughout. Both roles receive the same fixed score, including new tenants. All six rates at a score share an opening city. Month-zero search retains its standard 40-listing limit.
+
+Each timestamped `save/welfare_surface_buyout_reset_30runs_…` folder contains the individual histories and plots, `experiment.json`, `summary.csv` and two 3D surfaces. Information is on x, annual immigration on y and total social welfare in millions of dollars on z. Each point sums the monthly consumer and producer surplus accounts over its labeled window. The chart joins adjacent simulations. The underlying CSVs report exact dollar values by component and in total.
+
+| Files in PNG, PDF and CSV | Default settlement months |
+|---|---|
+| `welfare_surface` | 121–360, all months after the settling period |
+| `welfare_surface_final_120` | 241–360, the final 120 months |
+
+Each single-policy surface also produces two line charts and a side-by-side
+figure in `plots/`, in PNG and PDF. The markers use the original grid values
+without smoothing or averaging. `welfare_by_information` draws one curve per
+annual immigration rate. `welfare_by_immigration` draws one per shared information
+score. `welfare_curves` places both charts on the same vertical scale. The
+`_final_120` suffix identifies the shorter window.
+
+Use `--immigration-rates` and `--information-scores` with fractions to change the axes. Other options include `--scenario`, `--seed`, `--config`, `--months` and `--workers`. An explicit `--surplus-window FIRST LAST` selects one inclusive window after burn-in. The command accepts `--report-only FOLDER` to draw from saved monthly accounts without running the market again. The earlier single-policy folders remain readable.
+
 ## Three-policy welfare response surface
 
 `scripts/run_parametric_study.py` uses the standard sweep engine to compare the free market, 50% perpetual stabilization without buyouts, and 100% stabilization with buyouts and vacancy resets. Its defaults are 5%, 6%, 7%, 8% and 9% annual potential immigration crossed with 25%, 50%, 75% and 100% information. Every tenant and landlord receives the specified score in that cell. The 60 runs use seed 73129, 900 opening rentals, 900 reserve units and 360 months. Policies and immigration rates share one opening city at each information score.

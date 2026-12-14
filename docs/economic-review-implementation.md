@@ -83,6 +83,8 @@ NPV = −K + Σ[h=0..H−1] (F¹ₕ−F⁰ₕ)/(1+r)^(h+1)
 
 ## Buyout bargaining
 
+The equations here document the earlier treatment. The current model uses [lease-term bargaining with payment reversals](model.md#buyouts) and [discounted profit comparisons](landlord-profit.md).
+
 For a monthly rate \(r\) and horizon \(H\), let \(a_H=[1-(1+r)^{-H}]/r\), with \(a_H=H\) at zero interest. The economic and cash constraints give
 
 ```text
@@ -124,7 +126,7 @@ Three comparisons now answer different questions.
 | `common_price_consumer_surplus` | Each policy's actual residents at a common suburban rent in that month. Recomputes affordability at that price. The comparison uses the free-market price path across all policies and the no-buyout vacancy-reset path for the matched buyout pair. |
 | `realized_bundle_income_gain` | The same opening households across arms, followed through city and imputed outside months until their shared demographic exit. For each valued household-month, solve \(U_p(j_p,Y^*)=U_{ref}(j_{ref},Y_{ref})\). Report \(Y_p-Y^*\) in dollars. Positive means income could be removed from the policy bundle while attaining reference utility. Recompute income-sensitive housing and commute terms at each candidate income. |
 
-The income inversion brackets a positive spending balance and bisects 64 times. Comparison is restricted to supported income-sensitive settings with fixed origins and a spending multiplier of at least 1, which provides a monotonicity guarantee. A month with hardship in either arm contributes one unvalued household-month to the pair. If all households in a month are unvalued, its dollar subtotal is blank. Death ends observation. Post-exit housing is an imputed outside outcome, and its attachment term starts at zero. This is a realized-bundle comparison with observed placements and frozen characteristics for that month. It does not solve the household's search problem again when hypothetical compensation changes its income. [Matched accounts](../src/rental_abm/policy_comparison.py)
+The current [matched income calculation](model.md#buyouts) checks the direction of compensation and searches the nearest crossing in that direction. The old global monotonicity assumption has been removed. A month with hardship in either arm contributes one unvalued household-month to the pair. If all households in a month are unvalued, its dollar subtotal is blank. Death ends observation. Post-exit housing is an imputed outside outcome, and its attachment term starts at zero. This is a realized-bundle comparison with observed placements and frozen characteristics for that month. It does not solve the household's search problem again when hypothetical compensation changes its income. [Matched accounts](../src/rental_abm/policy_comparison.py)
 
 ## Policy identification and uncertainty
 
