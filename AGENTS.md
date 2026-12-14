@@ -33,6 +33,13 @@
   opening and final populations on neighborhood maps. Apply the standard 120-month
   `run.report_burn_in_months` to period statistics, welfare totals and calibration. Retain
   complete raw agent and monthly histories and separately labeled initialization diagnostics.
+- When describing model outcomes, use the final 120 completed months after burn-in
+  unless the user requests a different interval. For a standard 360-month run this
+  means months 241–360 inclusive. If fewer post-burn-in months exist, report the
+  available interval and its length. State the months and the denominator for rates.
+  Use the monthly histories or event logs for this window: the standard saved
+  comparison summary can cover a longer interval. Label point-in-time diagnostics
+  separately from period statistics.
 - Diagnose initialization defects separately from endogenous market adjustments.
   Do not disable migration, price adjustment or other model mechanisms merely to
   obtain a preferred graph. Explain remaining calibration questions explicitly.
@@ -56,7 +63,7 @@
 - The standard city uses `LandlordAppraisal` and `RentForecast` for landlord
   cash flows. Listings and renewals use a fixed 36 months including vacancy. Use the current-run
   adaptive match hazard, a first signed term and a new retention decision at each subsequent expiry. Withdrawn units cost $100 per month, never-admitted rights cost zero and fixed upkeep is suspended throughout renovation and resumes at handover. Renewals
-  offer 95% of the lower of the equivalent rent from reletting and the
+  apply the configurable risk discount (2% by default) to the lower of the equivalent rent from reletting and the
   replacement ask, with a current-rent floor and a legal ceiling. Vacant asks are
   capped at 120% of the observed local condition-specific asking reference. Group uncapped public asks and achieved new-lease rents by actual peer condition and apply count-weighted monotone fits to grade medians. When the policy allows vacancy resets, pool both unit types for asking and achieved price curves. Under perpetual stabilization, use the subject's protection class. Match outcomes and retention remain specific to the tenant protection offered. Compare feasible quotes on the 36-month calendar. Infeasible vacancies accumulate vacant
   months without an offer. At each new listing, sample the public ask uniformly within ±5% of the feasible target and within its floor and cap (`pricing.opening_listing_error_rate`). The draw is fixed for that vacancy spell. At month zero, anchor the target to twice the original stock’s mean fixed upkeep and add $50 per condition point relative to the original stock’s mean condition. Original
@@ -75,4 +82,4 @@
   `analysis/local_landlord_forecasts/validate_tenancy_forecast.py`.
 
 - Household decisions and affordability use the offered lease term, including in buyout negotiations. The 20-year annuity determines the installment. Standard tenant ages are fixed, with birth-year progression available independently of historical retirement and mortality. Suburban rent uses the latest ask per citywide public vacancy spell in the trailing year, including regulated listings. Every hypothetical later vacancy has its own markdown and withdrawal clock.
-- All owners appraise dormant reserve targets together in months 1, 13, 25, … using their own information sets. Monthly funding combines those stored NPVs with eligible projects on admitted stock and takes the highest affordable incremental dollar NPV first. Cash at the appraisal date does not restrict which targets are valued. [Capital allocation](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
+- All owners appraise dormant reserve targets together in months 1, 13, 25, … using their own information sets. Monthly funding combines those stored NPVs with existing-unit work and negotiated buyouts followed by reletting or renovation. Take the highest affordable incremental dollar NPV, deduct the full cash commitment, and repeat across properties. Cash at the appraisal date does not restrict which targets are valued. [Capital allocation](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)

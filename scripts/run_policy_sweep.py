@@ -219,7 +219,7 @@ def main(*, response_surface=False):
     print("Policies: " + ", ".join(f"{s} ({share:.0%})" for s, share in shares.items()))
     print(f"Landlord pricing: {config.pricing.quote_reference_rule} / {config.pricing.opening_decision_rule}")
     if config.economy.conversion_only_reserves and config.run.reserve_units_per_initial_unit:
-        print(f"Reserve reviews every {config.economy.reserve_appraisal_interval_months} months | monthly investment order: {config.economy.investment_priority}")
+        print(f"Reserve reviews every {config.economy.reserve_appraisal_interval_months} months | monthly investment order: {config.economy.investment_priority} | funding: {config.economy.capital_allocation_rule}")
     print("Annual immigration: " + ", ".join(f"{100*r:g}%" for r in rates))
     print("Tenant and landlord information: " + ", ".join(f"{100*s:g}%" for s in information), flush=True)
     if response_surface:
@@ -240,6 +240,7 @@ def main(*, response_surface=False):
                     condition_upside_weight=config.pricing.condition_upside_weight,
                     reserve_appraisal_interval_months=config.economy.reserve_appraisal_interval_months,
                     investment_priority=config.economy.investment_priority,
+                    capital_allocation_rule=config.economy.capital_allocation_rule,
                     surplus_window=args.surplus_window,
                     producer_surplus_basis=PRODUCER_SURPLUS_BASIS,
                     source_config=str(source_config), matched_opening_city_by="information_score",

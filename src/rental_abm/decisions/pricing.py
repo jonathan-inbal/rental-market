@@ -123,5 +123,5 @@ class NeighborhoodPricing:
         if context and context.tenant_id is not None:
             lease = context.city.leases.get(context.apartment_id)
             if lease is not None and lease.tenant_id == context.tenant_id:
-                return min(legal_ceiling, max(lease.rent, market_rent * (1 - self.config.renewal_discount)))
+                return min(legal_ceiling, max(lease.rent, market_rent * (1 - self.config.risk_discount)))
         return min(legal_ceiling, market_rent)

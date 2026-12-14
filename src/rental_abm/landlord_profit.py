@@ -797,7 +797,7 @@ class RentForecast:
             basis = parity_rent
             if self.pricing.uses_listing_reference:
                 basis = min(basis, vacancy.rent) if self.quote_ceiling >= floor else 0.
-            offered = min(cap, max(old, (1-self.pricing.renewal_discount) * basis))
+            offered = min(cap, max(old, (1-self.pricing.risk_discount) * basis))
         accepted = self.evaluate(offered, horizon, occupied=True, pricing_window=True)
         return replace(accepted, valuation_months=horizon, parity_rent=parity_rent,
                        replacement_quote=vacancy.rent if self.quote_ceiling >= floor else None,

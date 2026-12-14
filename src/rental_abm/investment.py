@@ -6,7 +6,7 @@ from functools import cached_property
 from .condition_curves import CurveBatch
 from .landlord_profit import RentForecast, Value, active_pv, annuity, prorated_annuity
 from .opening_rent import exceeds_wait_limit
-from .renovations import RenovationOption, possible_projects, project_constraint, renovation_eligible_month, wear_clock_origin, worn_quality
+from .renovations import Project, RenovationOption, possible_projects, project_constraint, renovation_eligible_month, wear_clock_origin, worn_quality
 
 
 @dataclass(frozen=True)
@@ -300,6 +300,55 @@ INVESTMENT_DECISIONS = {
     "feasible_alternatives": InvestmentDecision(feasible_alternatives, compare_entry),
     "reservation_hurdle": InvestmentDecision(reservation_hurdle, hurdle_entry),
 }
+
+
+@dataclass(frozen=True)
+class BuyoutUse:
+    """Incremental dollars against renewal, after the invoice but before paying for possession."""
+    gain: float
+    project: Project | None = None
+    pre_renovation_ask: float | None = None
+    improved: ImprovedRental | None = None
+
+    @property
+    def invoice(self):
+        return self.project.cost if self.project else 0.
+
+def buyout_uses(appraisal, unit, renewal):
+    """Price one voluntary release and its alternative uses at the same expiry date."""
+    e = appraisal.economy
+    if e.renovation_enabled:
+        values, menu = _investment_menu(appraisal, unit, 0, None)
+    else:
+        values = INVESTMENT_VALUATIONS[e.renovation_valuation_rule](appraisal, unit, 0)
+        menu = ()
+    replacement, stay = appraisal.buyout_alternatives(unit, renewal)
+    def total(path):
+        return path.net + values.exit_use(path)
+    release = total(replacement)
+    no_deal = total(stay)
+    gross = release - no_deal
+    options = [BuyoutUse(gross)] if values.current.quote_ceiling >= values.current.floor else []
+    # The buyout lasts H months in the appraisal. A shorter repair adds only its
+    # own H_j months of improvement over reletting the same released apartment.
+    as_is = {e.buyout_landlord_months: release}
+    if menu and appraisal.pricing.quote_reference_rule == "condition_buckets" and type(values) is DiscountedInvestment:
+        batch = CurveBatch(appraisal.pricing)
+        for project, _ in menu:
+            values.prepared_targets[project] = values.target_forecast(project, batch)
+        batch.finish()
+    for project, _ in menu:
+        improved = values.renovated(project)
+        if improved.forecast.quote_ceiling < improved.forecast.floor:
+            continue
+        if project.horizon not in as_is:
+            as_is[project.horizon] = total(values.current.after_departure(values.current.floor, project.horizon))
+        upgrade_gain = improved.operating + improved.outside_use - as_is[project.horizon]
+        # The as-is option costs less cash and can deliver at least the same gain.
+        if upgrade_gain <= 0 and options and options[0].project is None:
+            continue
+        options.append(BuyoutUse(gross + upgrade_gain, project, improved.forecast.pre_renovation_ask, improved))
+    return options, release, no_deal
 
 
 def _investment_menu(appraisal, unit, notice, audit, *, screen_cash=True):

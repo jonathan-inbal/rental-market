@@ -313,6 +313,37 @@ def plot_surplus_comparison(run_dirs, output_dir, *, window=None):
     return save_figure(fig, output_dir / "surplus_comparison")
 
 
+def plot_displacement_comparison(frames, output_dir):
+    fields = ["renovation_displacements", "priced_out_exits", "suburbs_exits"]
+    keys = ["scenario", "policy_label", "month"]
+    histories = []
+    for frame in frames:
+        if not set(fields).issubset(frame.columns):
+            continue
+        monthly = frame[keys + fields].sort_values("month")
+        totals = monthly[fields].cumsum(skipna=False).add_prefix("cumulative_")
+        histories.append(monthly.join(totals))
+    if not histories:
+        return
+    # Average run totals at each month so a shorter run cannot contribute to later totals.
+    moves = pd.concat(histories, ignore_index=True).groupby(keys, as_index=False).mean()
+    moves.to_csv(output_dir / "displacement_comparison.csv", index=False)
+    fig, axes = axes_for("Cumulative displacement and exits by policy",
+                         "Running event counts from the first recorded month, averaged across runs of each policy",
+                         titles=["Renovation displacements", "Households priced out", "Moves to suburbs"],
+                         ylabels=["Cumulative events"] * 3,
+                         footer="Each panel counts its own events. A household can experience more than one displacement.")
+    fig.set_size_inches(13, 10)
+    fig.subplots_adjust(right=.72)
+    for (scenario, label), series in moves.groupby(["scenario", "policy_label"]):
+        for ax, field in zip(axes, fields):
+            ax.plot(series.month, series["cumulative_" + field], label=label,
+                    color=COLORS.get(scenario, "gray"), linewidth=1.8)
+    for ax in axes:
+        ax.set_ylim(bottom=0)
+    return finish(fig, axes, output_dir / "displacement_comparison", external_legend=True)
+
+
 def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
     columns = ["market_rent", "avg_rent_stabilized", "avg_rent_unregulated", "avg_rent_overall"]
     run_dirs = list(run_dirs)
@@ -349,6 +380,7 @@ def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
                          output_dir, comparison=True)
     vacancy_frames = [vacancy_history(frame, Path(path)) for path, frame in zip(run_dirs, frames)]
     plot_unit_comparison(vacancy_frames, output_dir, vacancy=True)
+    plot_displacement_comparison(frames, output_dir)
     if not {"resident_count", "new_lease_count", "withdrawn_count"}.issubset(data.columns):
         return output
     activity = groups[["resident_count", "new_lease_count", "withdrawn_count"]].mean().reset_index()
@@ -361,17 +393,6 @@ def plot_comparison(run_dirs, output_dir, *, surplus_window=None):
         for ax,col in zip(axes,("resident_count","new_lease_count","withdrawn_count")):
             line(ax,frame.month,frame[col],label,color)
     finish(fig,axes,output_dir/"activity_comparison")
-    displacement = ["renovation_displacements", "priced_out_exits", "suburbs_exits"]
-    if set(displacement).issubset(data.columns):
-        moves = groups[displacement].mean().reset_index()
-        moves.to_csv(output_dir / "displacement_comparison.csv", index=False)
-        fig, axes = axes_for("Displacement and exits by policy", "Monthly counts averaged across seeds",
-                             titles=["Households displaced by renovations", "Households priced out", "Moves to suburbs"],
-                             ylabels=["Households", "Households", "Households"])
-        for (scenario, label), series in moves.groupby(["scenario", "policy_label"]):
-            for ax, field in zip(axes, displacement):
-                line(ax, series.month, series[field], label, COLORS.get(scenario, "gray"))
-        finish(fig, axes, output_dir / "displacement_comparison")
     return output
 
 

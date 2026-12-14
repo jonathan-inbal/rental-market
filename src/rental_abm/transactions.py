@@ -277,6 +277,17 @@ class Transactions:
                     and target > apartment.quality and apartment.rentable_at(target)):
                 raise TransactionError("invalid full renovation target")
 
+    def _check_project_terms(self, unit, gain, cost, duration, cooldown, full_target, fixed_project):
+        self._check_renovation_target(unit, full_target)
+        if full_target is not None and not fixed_project:
+            raise TransactionError("invalid full renovation target")
+        eligible_from = renovation_eligible_month(unit, cooldown)
+        if full_target is None and self.city.month < eligible_from:
+            raise TransactionError("renovation eligibility date has not been reached")
+        if not math.isfinite(cost) or cost < 0 or not math.isfinite(gain) or gain <= 0 or type(duration) is not int or duration < 1:
+            raise TransactionError("invalid renovation invoice, gain or duration")
+        return eligible_from
+
     def announce_renovation(self, apartment_id, gain, cost, duration, cooldown, *, full_target=None, pre_renovation_ask=None):
         city = self.city
         a = city.apartments[apartment_id]
@@ -312,12 +323,7 @@ class Transactions:
             raise TransactionError("occupied units are protected from renovation")
         if a.id in city.leases and city.month < a.next_review_month:
             raise TransactionError("renovation cannot end an unexpired tenancy")
-        eligible_from = renovation_eligible_month(a, cooldown)
-        self._check_renovation_target(a, full_target)
-        if full_target is not None and not fixed_project:
-            raise TransactionError("invalid full renovation target")
-        if full_target is None and city.month < eligible_from:
-            raise TransactionError("renovation eligibility date has not been reached")
+        eligible_from = self._check_project_terms(a, gain, cost, duration, cooldown, full_target, fixed_project)
         notice = city.renovation_notices.get(apartment_id)
         if self.renovation_notice_required and a.id in city.leases and notice is None:
             raise TransactionError("occupied renovation requires a funded notice before expiry")
@@ -325,10 +331,8 @@ class Transactions:
             pre_renovation_ask = notice.pre_renovation_ask
             if notice != RenovationNotice(city.month, gain, duration, cost, full_target, pre_renovation_ask):
                 raise TransactionError("project differs from its funded renovation notice")
-        if not math.isfinite(cost) or cost < 0 or (notice is None and owner.cash < cost):
+        if notice is None and owner.cash < cost:
             raise TransactionError("insufficient saved cash for renovation")
-        if not math.isfinite(gain) or gain <= 0 or not isinstance(duration, int) or duration < 1:
-            raise TransactionError("invalid renovation gain or duration")
         if any(p.source_id == a.id for p in [*city.pending, *city.pending_moves]):
             raise TransactionError("pending commitments must be honored before renovation")
         # All validation precedes cash or lease mutation.
@@ -521,7 +525,7 @@ class Transactions:
         city.pending.remove(deal)
         self._emit_buyout_completed(deal)
 
-    def complete_expiry_buyout(self, deal):
+    def check_expiry_buyout(self, deal, *, project=None, cooldown=0, fixed_project=False):
         city = self.city
         tenant = city.tenants[deal.tenant_id]
         apartment = city.apartments[deal.source_id]
@@ -532,12 +536,33 @@ class Transactions:
             raise TransactionError("buyout requires an uncommitted tenant at lease expiry")
         if not (0 <= deal.ask <= deal.payment <= deal.bid and deal.bid > deal.ask):
             raise TransactionError("invalid bargaining interval")
-        if abs(deal.escrow - deal.payment - deal.turnover_cost) > 1e-7 or owner.cash < deal.escrow:
+        invoice = project.cost if project else 0.
+        if abs(deal.escrow - deal.payment - deal.turnover_cost) > 1e-7 or owner.cash < deal.escrow + invoice:
             raise TransactionError("insufficient landlord funds or incorrect total cost")
+        if project:
+            # Validate both legs before releasing cash or terminating a protected lease.
+            if (apartment.renovation_end_month is not None or apartment.id in city.renovation_notices
+                    or apartment.id in city.committed_unit_ids() or self.in_withdrawal_cooldown(apartment)):
+                raise TransactionError("buyout source is already committed")
+            self._check_project_terms(apartment, project.gain, invoice, project.duration, cooldown,
+                                      project.full_target, fixed_project)
         self._check_move(tenant.id, deal.destination_id, deal.destination_rent, transfer=deal.payment)
-        owner.cash -= deal.escrow
-        self._apply_move(tenant.id, deal.destination_id, deal.destination_rent, transfer=deal.payment, reason="buyout")
+        return owner
+
+    def complete_expiry_buyout(self, deal, *, project=None, cooldown=0, fixed_project=False, pre_renovation_ask=None):
+        owner = self.check_expiry_buyout(deal, project=project, cooldown=cooldown, fixed_project=fixed_project)
+        invoice = project.cost if project else 0.
+        # Group the subtraction the same way as the affordability comparison so
+        # a fully funded project can spend the owner's last fractional cent.
+        remaining = owner.cash - (deal.escrow + invoice)
+        owner.cash = remaining + invoice
+        self._apply_move(deal.tenant_id, deal.destination_id, deal.destination_rent, transfer=deal.payment, reason="buyout")
         self._emit_buyout_completed(deal)
+        if project:
+            self.start_renovation(deal.source_id, project.gain, invoice, project.duration, cooldown,
+                                  full_target=project.full_target, fixed_project=fixed_project,
+                                  pre_renovation_ask=pre_renovation_ask)
+            owner.cash = remaining
 
     def _emit_buyout_completed(self, deal):
         city = self.city

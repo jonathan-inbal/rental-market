@@ -45,7 +45,7 @@ def fixture(policy="free_market", month=25, *, historical=False, previous_listin
                                            vacancy_markdown_rule="expected_wait", vacancy_discount_rate=.02))
     if historical:
         cfg = replace(cfg, economy=replace(cfg.economy, withdrawn_monthly_cost=0.),
-                      pricing=replace(cfg.pricing, cash_flow_rule="legacy", renewal_pricing_rule="acceptance_model", renewal_discount=0., opening_listing_error_rate=0.,
+                      pricing=replace(cfg.pricing, cash_flow_rule="legacy", renewal_pricing_rule="acceptance_model", risk_discount=0., opening_listing_error_rate=0.,
                                            vacancy_belief_rule="fitted", rental_horizon_rule="term_plus_vacancy",
                                            opening_horizon_months=12))
     cfg = replace(cfg,run=replace(cfg.run,scenario=policy))
@@ -315,12 +315,14 @@ class SharedLandlordTests(unittest.TestCase):
         self.assertGreater(quotes[0], quotes[1])
         self.assertGreater(quotes[1], quotes[2])
 
-    def test_renewal_discount_limits_an_increase_to_the_executable_relisting_ask(self):
+    def test_risk_discount_limits_an_increase_to_the_executable_relisting_ask(self):
         sim, unit = fixture()
         f = sim.appraisal.forecast(unit)
         # A high parity value isolates the separate bound from the feasible replacement ask.
         alternative = replace(f.opening(f.floor), rent=1000., receipts=1e6)
         with patch.object(f, "after_departure", return_value=alternative):
+            self.assertEqual(f.renewal(700., math.inf, f.floor, 36).rent, 980.)
+            f.pricing = replace(f.pricing, risk_discount=.05)
             self.assertEqual(f.renewal(700., math.inf, f.floor, 36).rent, 950.)
             self.assertEqual(f.renewal(1100., math.inf, f.floor, 36).rent, 1100.)
             self.assertEqual(f.renewal(700., 750., f.floor, 36).rent, 750.)
@@ -500,7 +502,7 @@ class SharedLandlordTests(unittest.TestCase):
                     self.assertAlmostEqual(decision.replacement_quote,ask)
                     ann=sum(f.v**m for m in range(1,37))
                     self.assertAlmostEqual(decision.parity_rent*ann-sum(costs),best,places=7)
-                    self.assertAlmostEqual(decision.rent,.95*decision.parity_rent)
+                    self.assertAlmostEqual(decision.rent,(1 - f.pricing.risk_discount)*decision.parity_rent)
                     self.assertAlmostEqual(decision.net,decision.rent*ann-sum(costs),places=7)
 
     def test_notice_floor_cap_and_fresh_listing_after_decline(self):
@@ -516,7 +518,8 @@ class SharedLandlordTests(unittest.TestCase):
         e=sim.events[-1]
         self.assertNotIn("renewal_probability",e)
         self.assertEqual(e["valuation_months"],36)
-        self.assertAlmostEqual(notice,.95*e["parity_rent"])
+        self.assertEqual(e["risk_discount"], .02)
+        self.assertAlmostEqual(notice, .98*e["parity_rent"])
         quoted_alternative=e["replacement_quote"]
         city.month+=1
         city.post_listing(peer,1200.)
@@ -777,8 +780,8 @@ class SharedLandlordTests(unittest.TestCase):
             self.assertEqual((c.pricing.rental_horizon_rule,c.pricing.vacancy_forecast_limit_months,
                               c.pricing.occupied_rent_cap_multiple),("fixed",36,1.2))
             self.assertIs(make_rules(c).landlord_valuation,funded_profit_bid)
-            self.assertEqual((c.pricing.renewal_pricing_rule,c.pricing.renewal_discount,c.pricing.vacancy_belief_rule),
-                             ("vacancy_parity",.05,"adaptive_heuristic"))
+            self.assertEqual((c.pricing.renewal_pricing_rule,c.pricing.risk_discount,c.pricing.vacancy_belief_rule),
+                             ("vacancy_parity",.02,"adaptive_heuristic"))
             self.assertIsNotNone(c.pricing.profit_model.tenancy)
             self.assertEqual(json.loads(json.dumps(asdict(c.pricing.profit_model))),fitted)
             with tempfile.TemporaryDirectory() as d:
@@ -792,6 +795,7 @@ class SharedLandlordTests(unittest.TestCase):
                 archived["pricing"]["profit_model"]=asdict(ProfitModel())
                 del archived["pricing"]["profit_model"]["tenancy"]
                 del archived["pricing"]["profit_model"]["price_knots"]
+                del archived["pricing"]["risk_discount"]
                 archived["pricing"]["renewal_discount"]=0.
                 archived["pricing"]["withdrawal_rule"]="vacancy_duration"
                 for key in ("quote_reference_rule","vacancy_markdown_rule","withdrawal_max_wait_months","renewal_pricing_rule","vacancy_belief_rule","rental_horizon_rule","vacancy_forecast_limit_months","occupied_rent_cap_multiple"):
@@ -799,6 +803,7 @@ class SharedLandlordTests(unittest.TestCase):
                 archived["pricing"]["opening_horizon_months"]=36
                 Path(d,"config_resolved.json").write_text(json.dumps(archived))
                 prior=load_saved_config(d).pricing
+                self.assertEqual(prior.risk_discount, 0.)
                 self.assertEqual(prior.cash_flow_rule,"legacy")
                 self.assertEqual(load_saved_config(d).economy.withdrawn_monthly_cost,0.)
                 self.assertEqual(prior.quote_reference_rule,"occupied_contracts")

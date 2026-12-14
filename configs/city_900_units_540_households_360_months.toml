@@ -21,6 +21,7 @@ save_dir = "../save"
 [economy]
 reserve_appraisal_interval_months = 12
 investment_priority = "net_present_value"
+capital_allocation_rule = "negotiated_npv"
 housing_forecast_rule = "lease_term"
 reservation_profit_rule = "maintenance_share"
 original_profit_share = [0.10, 0.40]
@@ -199,7 +200,7 @@ vacancy_second_discount_rate = 0.05
 lookback_months = 24
 comparable_evidence = "transactions_and_inventory"
 renewal_pricing_rule = "vacancy_parity"
-renewal_discount = 0.05
+risk_discount = 0.02 # Discount on the incumbent renewal basis.
 minimum_observations = 3
 acceptance_intercept = 2.1972245773362196 # log(9): p(market estimate)=0.9
 acceptance_slope = 6.666666666666667

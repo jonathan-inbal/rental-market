@@ -5,10 +5,31 @@ import unittest
 import json
 import matplotlib.pyplot as plt
 import pandas as pd
-from rental_abm.plotting import plot_comparison, plot_quality_comparison, plot_surplus_comparison, quality_history, vacancy_history, plot_unit_comparison
+from rental_abm.plotting import plot_comparison, plot_displacement_comparison, plot_quality_comparison, plot_surplus_comparison, quality_history, vacancy_history, plot_unit_comparison
 
 
 class ComparisonColorTests(unittest.TestCase):
+    def test_displacements_accumulate_per_run_before_averaging(self):
+        runs = [
+            pd.DataFrame(dict(month=[2, 1, 3], renovation_displacements=[0, 4, 1],
+                              priced_out_exits=[1, 0, 2], suburbs_exits=[2, 1, 0])),
+            pd.DataFrame(dict(month=[1, 2], renovation_displacements=[0, 2],
+                              priced_out_exits=[2, 1], suburbs_exits=[0, 1])),
+        ]
+        runs = [run.assign(scenario="free_market", policy_label="Free market") for run in runs]
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch("rental_abm.plotting.finish") as finish:
+                plot_displacement_comparison(runs, root)
+                fig, axes, _ = finish.call_args.args
+                self.addCleanup(plt.close, fig)
+                self.assertEqual([ax.lines[0].get_ydata().tolist() for ax in axes],
+                                 [[2., 3., 5.], [1., 2., 3.], [.5, 2., 3.]])
+            table = pd.read_csv(root / "displacement_comparison.csv")
+            self.assertEqual(table.month.tolist(), [1, 2, 3])
+            self.assertEqual(table.renovation_displacements.tolist(), [2., 1., 1.])
+            self.assertEqual(table.cumulative_renovation_displacements.tolist(), [2., 3., 5.])
+
     def test_vacancy_rates_use_active_stock_within_type_and_omit_absent_types(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -180,6 +180,7 @@ dollar amounts. One bar per policy stacks consumer and producer surplus, with a 
 marking total social surplus. The chart sums the monthly welfare ledger over the shared
 reporting period (normally months 121–360) and weights repeated runs equally within
 each policy. Policy sweeps also save the chart in each matched batch’s `plots/` folder.
+The displacement comparison shows cumulative renovation displacements, priced-out exits and moves to the suburbs in separate panels from the first recorded month. It averages each run’s cumulative counts within policy. The accompanying CSV includes both the monthly counts and the cumulative series.
 The old --plot flag is accepted for compatibility; it is no longer required.
 The standard figure contains the three rent panels described below.
 
@@ -328,7 +329,7 @@ rather than dividing by zero. Future entrants default to **zero**; explicitly se
 households is 70% of the apartment count when neither population flag is supplied;
 actual occupancy is determined by month-zero matching.
 
-After month zero, landlords build asking and achieved-rent curves from local apartments grouped by observed physical condition. They compare feasible quotes by expected 36-month operating profit, including later vacancy spells, markdowns and withdrawal. Investment forecasts use the unit’s scheduled wear and the resulting upkeep and successor rent. Withdrawn units cost $100 a month. Never-admitted reserve rights carry no cash charge. A $1,000 ask stays at $1,000 for rounds 1–6, falls to $900 for rounds 7–12 and to $855 from round 13, if feasible. On renewal, discount the lower of the replacement ask and its equivalent monthly rent by 5%, then apply the current-rent floor and legal cap. [Opening quote calculation](docs/model.md#opening-vacancy-quotes)
+After month zero, landlords build asking and achieved-rent curves from local apartments grouped by observed physical condition. They compare feasible quotes by expected 36-month operating profit, including later vacancy spells, markdowns and withdrawal. Investment forecasts use the unit’s scheduled wear and the resulting upkeep and successor rent. Withdrawn units cost $100 a month. Never-admitted reserve rights carry no cash charge. A $1,000 ask stays at $1,000 for rounds 1–6, falls to $900 for rounds 7–12 and to $855 from round 13, if feasible. On renewal, discount the lower of the replacement ask and its equivalent monthly rent by the risk discount (`pricing.risk_discount`, default 2%), then apply the current-rent floor and legal cap. [Opening quote calculation](docs/model.md#opening-vacancy-quotes)
 
 `--help` lists all generator parameters. It refuses to overwrite a nonempty folder.
 `--min-quality` and `--max-quality` set the uniform quality draw bounds (default
@@ -340,7 +341,7 @@ New cities contain no random initial assignments. Households
 choose affordable housing during month-zero matching, without changing their incomes
 or the quoted rents to force a match.
 
-Dormant reserves are appraised in a single batch in months 1, 13, 25 and so on. Each owner uses their private local evidence to price the renovation targets. Each month they fund the highest incremental-NPV projects their cash can cover, using the saved reserve estimates and current appraisals for admitted stock. [Reserve appraisal and funding](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
+Dormant reserves are appraised in a single batch in months 1, 13, 25 and so on. Each owner uses their private local evidence to price the renovation targets. Each month they fund the highest incremental-NPV projects their cash can cover, using the saved reserve estimates, current appraisals for admitted stock and actual negotiated buyout payments for reletting or renovation. One owner can fund several projects in a month. [Reserve appraisal and funding](docs/landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
 
 After twelve complete vacant months, landlords in every policy review the expected time to first rent payment each month. They withdraw if the expected additional wait exceeds six months. The default forecast uses up to 36 completed months of the apartment’s own listing outcomes at its current quality and 12 months of visible neighborhood outcomes. Renovation uses comparable outcomes at the proposed quality and feasible rent. Landlords compare the discounted value of each project with their best available alternative. The forecast, valuation and decision rules each have a configuration switch. [Decision rules](docs/landlord-profit.md#investment-withdrawal-and-re-entry) · [Extension guide](docs/extending.md)
 

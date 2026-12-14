@@ -23,9 +23,9 @@ score assignment, and legacy tenant search uses `search_limit`.
 
 Opening applicants draw exactly `min(run.initial_listing_limit, available vacancies)` listings uniformly without replacement. The standard limit is 40. Each applicant chooses among that sample and the suburbs. After opening matching, tenants draw their information-score fraction of available vacancies, rounded to the nearest unit with ties up. For example, a score of 0.75 exposes 150 of 200 vacancies. Notice-stage memory still applies at expiry. When the opening limit is omitted, matching uses the prior configuration’s discovery rule. The full-visibility opening diagnostic only evaluates foregone options after allocation and cannot change a lease.
 
-The active `shared_profit` rule estimates rent from local condition-specific asking and achieved rents and values vacancy and operating expenses. For an incumbent, the owner takes the lower of the replacement ask and the rent with equivalent operating value, discounts it 5%, and applies the current-rent floor and legal ceiling. Notice is binding for one month. On departure the owner prices the publicly listed vacancy using the latest available evidence.
+The active `shared_profit` rule estimates rent from local condition-specific asking and achieved rents and values vacancy and operating expenses. For an incumbent, the owner takes the lower of the replacement ask and the rent with equivalent operating value, applies the risk discount (2% by default), and applies the current-rent floor and legal ceiling. Notice is binding for one month. On departure the owner prices the publicly listed vacancy using the latest available evidence.
 
-The `funded_profit` buyout rule compares the 20-year discounted release and no-deal paths. Owner cash is checked before making an offer and again when the household reaches its place in the queue. [Evidence, feasible offers and marginal bid](landlord-profit.md)
+At expiry the owner values a buyout followed by reletting or a feasible renovation against keeping the incumbent. The largest bid must leave cash for the turnover fee and the invoice for the proposed use. After tenants negotiate, each landlord ranks the alternatives at the actual agreed payments alongside renovations on existing units and reserve conversions. The landlord funds as many positive incremental NPVs as remaining cash and available properties allow, in descending order. [Equations and monthly funding sequence](landlord-profit.md#annual-reserve-appraisals-and-monthly-capital-allocation)
 
 The tenant chooses the best visible relocation at the landlord’s funded maximum, solves for the least compensation that makes that relocation worthwhile, and settles halfway between the two amounts. Both sides of the tenant’s comparison use the offered lease term under `housing_forecast_rule = "lease_term"` and `buyout_tenant_forecast = "standard"`. The monthly installment is the lump sum divided by the 240-month annuity factor. It continues for 20 years and affects subsequent decisions as income.
 
@@ -54,7 +54,7 @@ several apartments. Active households are prospect or resident (displaced only t
 are archived as migrated_out and rejected candidates as entry_rejected; no finite
 outside population is modeled.
 
-An advance move reservation blocks the destination until the move executes. The standard expiry buyout completes at agreement and debits owner cash. The legacy delayed buyout uses escrow. [Transaction implementation](../src/rental_abm/transactions.py)
+An advance move reservation blocks the destination until the move executes. A standard expiry buyout completes when its negotiated agreement is funded. The owner pays the transfer and turnover fee, plus the invoice if construction starts. The legacy delayed buyout uses escrow. [Transaction implementation](../src/rental_abm/transactions.py)
 
 ## Initialization and initial lease terms
 

@@ -218,7 +218,7 @@ def main():
           f"{cfg.run.months} months | seed {seeds} | {workers} workers")
     print(f"Landlord pricing: {cfg.pricing.quote_reference_rule} / {cfg.pricing.opening_decision_rule}")
     if cfg.economy.conversion_only_reserves and cfg.run.reserve_units_per_initial_unit:
-        print(f"Reserve reviews every {cfg.economy.reserve_appraisal_interval_months} months | monthly investment order: {cfg.economy.investment_priority}")
+        print(f"Reserve reviews every {cfg.economy.reserve_appraisal_interval_months} months | monthly investment order: {cfg.economy.investment_priority} | funding: {cfg.economy.capital_allocation_rule}")
     for scenario in args.scenarios:
         share = shares.get(scenario, FIXED_POLICY_SHARES.get(scenario, cfg.run.initial_stabilized_share))
         if scenario == "free_market":
@@ -248,6 +248,7 @@ def main():
                     condition_upside_weight=cfg.pricing.condition_upside_weight,
                     reserve_appraisal_interval_months=cfg.economy.reserve_appraisal_interval_months,
                     investment_priority=cfg.economy.investment_priority,
+                    capital_allocation_rule=cfg.economy.capital_allocation_rule,
                     reassign_information_roles=cfg.run.reassign_information_roles,
                     immigration_rate=cfg.economy.immigration_rate,
                     inflation_rate=cfg.economy.inflation_rate,

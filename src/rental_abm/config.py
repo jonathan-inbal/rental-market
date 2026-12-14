@@ -29,6 +29,12 @@ def normalize_tax_rate(settings: dict) -> None:
         settings.setdefault("tax_rate", settings.pop("maintenance_rent_share"))
 
 
+def normalize_risk_discount(settings: dict) -> None:
+    """Preserve the explicit renewal discount in older TOMLs and saved runs."""
+    if "renewal_discount" in settings:
+        settings.setdefault("risk_discount", settings.pop("renewal_discount"))
+
+
 def restore_reserve_settings(settings: dict) -> None:
     if "require_full_renovation_below_minimum" not in settings:
         settings["require_full_renovation_below_minimum"] = False
@@ -135,6 +141,7 @@ class EconomyConfig:
     renovation_valuation_rule: str = "discounted_cash_flow"
     reserve_appraisal_interval_months: int = 12
     investment_priority: str = "net_present_value"
+    capital_allocation_rule: str = "negotiated_npv"
     renovation_relet_prior_months: int = 1
     renovation_tenancy: str = "displace"
     buyouts_enabled: bool = True
@@ -264,6 +271,7 @@ class EconomyConfig:
         self.__dict__.update({"neighborhood_attachment_max_bonus": 0., "notice_search_rule": "best_visible",
                               "tenant_aging_enabled": True,
                               "reserve_appraisal_interval_months": 1, "investment_priority": "equivalent_monthly_gain",
+                              "capital_allocation_rule": "projects_first",
                               "housing_forecast_rule": "fixed_horizon", "suburbs_rent_index": "occupied_contracts",
                               "quality_utility_rule": "log_premium", "maintenance_cost_model": "affine",
                               "withdrawn_monthly_cost": 0., **state})
@@ -314,7 +322,7 @@ class PricingConfig:
     comparable_quality_adjustment: float = 0.10
     comparable_markup: float = 0.0  # Only archived signed-contract pricing uses this setting.
     comparable_evidence: str = "posted_listings"
-    renewal_discount: float = 0.02
+    risk_discount: float = 0.02
     renewal_pricing_rule: str = "acceptance_model"  # Historical shared-profit configurations.
     vacancy_wait_weights: tuple[float, ...] = ()
     vacancy_rent_intercept: float = 0.
@@ -643,6 +651,8 @@ class Config:
             raise ValueError("Unknown investment rule")
         if e.investment_priority not in ("net_present_value", "equivalent_monthly_gain"):
             raise ValueError("Unknown investment_priority")
+        if e.capital_allocation_rule not in ("negotiated_npv", "projects_first"):
+            raise ValueError("Unknown capital_allocation_rule")
         if e.renovation_operating_cost_rule not in ("tax_only", "none", "full"):
             raise ValueError("renovation_operating_cost_rule must be tax_only, none or full")
         if (e.renovation_cost_rule == "fixed" or e.reservation_profit_rule == "maintenance_share") and e.renovation_evidence != "shared_profit":
@@ -814,11 +824,14 @@ class Config:
             raise ValueError("Shared profit uses signed transactions and current inventory")
         if self.components.landlord_valuation == "funded_profit" and not shared:
             raise ValueError("Funded profit bids require shared discounted landlord valuations")
+        if e.capital_allocation_rule == "negotiated_npv" and (
+                self.components.landlord_valuation != "funded_profit" or e.investment_priority != "net_present_value"):
+            raise ValueError("negotiated_npv compares funded_profit buyouts and renovations ranked by net_present_value")
         if shared != (p.withdrawal_rule in ("vacancy_duration", "vacancy_wait_review")) or shared != (e.renovation_evidence == "shared_profit"):
             raise ValueError("Shared valuations require shared renovation appraisal and a vacancy-duration withdrawal rule")
         if shared and (e.renewal_timing not in ("expiry", "notice_and_expiry") or e.renovation_horizon_months is None
                        or e.renovation_valuation_mode != "incremental"
-                       or (p.renewal_pricing_rule == "acceptance_model" and p.renewal_discount != 0)
+                       or (p.renewal_pricing_rule == "acceptance_model" and p.risk_discount != 0)
                        or p.vacancy_wait_weights or p.opening_listing_markup or p.comparable_markup
                        or not isinstance(p.profit_model, ProfitModel)
                        or self.components.pricing != "neighborhood_comparables"):
@@ -840,8 +853,8 @@ class Config:
                 raise ValueError("Vacancy forecasts require valid weights, posted comparables and the vacancy clock")
         if p.comparable_evidence == "posted_listings" and p.comparable_markup != 0:
             raise ValueError("Posted-listing pricing requires a zero comparable_markup")
-        if not 0 <= p.renewal_discount <= 1:
-            raise ValueError("renewal_discount must be between 0 and 1")
+        if not 0 <= p.risk_discount <= 1:
+            raise ValueError("risk_discount must be between 0 and 1")
         numeric = [p.acceptance_intercept, p.acceptance_slope, p.grid_min_multiplier,
                    p.grid_max_multiplier, e.annual_discount_rate, e.bargaining_share,
                    e.outside_quality, e.root_tolerance, *e.outside_attributes.values()]
@@ -856,6 +869,7 @@ def load_config(path: str | Path) -> Config:
     path = Path(path).resolve()
     with path.open("rb") as f:
         raw = tomllib.load(f)
+    normalize_risk_discount(raw["pricing"])
     run = dict(raw["run"])
     run.pop("renovation_audit", None)  # Retired experimental reserve-profit screen.
     # Relative paths are relative to the TOML file, never the shell's working directory.
@@ -864,6 +878,8 @@ def load_config(path: str | Path) -> Config:
     if run.get("initial_state_path"):
         run["initial_state_path"] = str((path.parent / run["initial_state_path"]).resolve())
     economy = raw["economy"]
+    if raw["components"]["landlord_valuation"] != "funded_profit":
+        economy.setdefault("capital_allocation_rule", "projects_first")
     normalize_tax_rate(economy)
     if economy.get("renovation_evidence") == "shared_profit":
         economy.setdefault("reservation_profit_rule", "maintenance_share")
@@ -881,6 +897,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw = json.loads((run_dir / "config_resolved.json").read_text())
     normalize_tax_rate(raw["economy"])
     restore_reserve_settings(raw["economy"])
+    normalize_risk_discount(raw["pricing"])
     run = dict(raw["run"])
     run.pop("renovation_audit", None)
     run["data_dir"] = str(run_dir / "inputs")
@@ -899,6 +916,7 @@ def load_saved_config(run_dir: str | Path) -> Config:
     raw["economy"].setdefault("renovation_decision_rule", "reservation_hurdle")
     raw["economy"].setdefault("reserve_appraisal_interval_months", 1)
     raw["economy"].setdefault("investment_priority", "equivalent_monthly_gain")
+    raw["economy"].setdefault("capital_allocation_rule", "projects_first")
     raw["pricing"].setdefault("withdrawal_cooldown_months", 0)  # Historical archives had no multi-month hold.
     raw["pricing"].setdefault("stabilized_withdrawal_rule", "exempt")
     if "comparable_evidence" not in raw["pricing"]:

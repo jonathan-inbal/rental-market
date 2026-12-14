@@ -302,7 +302,7 @@ class LandlordCalendarTests(unittest.TestCase):
             decision = f.parity_renewal(0., math.inf, f.floor)
             own = f.evaluate(decision.parity_rent,36,occupied=True)
             self.assertAlmostEqual(own.net,decision.replacement_profit,delta=1e-5)
-            self.assertAlmostEqual(decision.rent,.95*min(decision.parity_rent,decision.replacement_quote))
+            self.assertAlmostEqual(decision.rent,.98*min(decision.parity_rent,decision.replacement_quote))
 
     def test_learning_uses_prior_and_completed_visible_expiries_in_same_regime(self):
         sim,u = fixture(month=31)

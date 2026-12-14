@@ -405,14 +405,14 @@ Store the identities and listing spells of the visible homes. Let $j^*$ be the b
 If the city home is the only feasible choice, book at the actual rent without the \$50 stress test. A suburban favorite can wait until expiry. Otherwise wait and at expiry add the remembered homes to the fresh sample if still available from before this month and still in the same listing spell, using current asks and removing duplicates. Month-zero notice records without a spell date can also be recalled. A successful reservation is a commitment for next month, subject to the execution-time affordability and transaction checks.
 
 \subsection{Funded buyouts at expiry}
-Only the vacancy-reset policies with buyouts allow this negotiation, and only for a regulated apartment. Let $V_L^{\rm release}$ and $V_L^{\rm stay}$ be the owner's 240-month discounted operating values, conditional on gaining possession or on the incumbent accepting renewal. For spendable cash $K_{\rm cash}$, the funded maximum payment is
+Only the vacancy-reset policies with buyouts permit a paid release of a regulated apartment. At expiry let $G_j$ be the gain over renewal from obtaining possession and pursuing use $j$, including any renovation invoice $I_j$ (defined below). Reletting as is has $I_0=0$. For spendable cash $K$ and turnover fee $F=\$500$, the maximum bid to the incumbent is
 \begin{equation}
- B=\max\{0,\min(V_L^{\rm release}-V_L^{\rm stay},K_{\rm cash})-500\}.\label{eq:hh-bid}
+ B=\max\bigl\{0,\max_j\bigl[\min(G_j,K-I_j)-F\bigr]\bigr\}.\label{eq:hh-bid}
 \end{equation}
-The \$500 is an owner turnover expense. Recheck $B\le K_{\rm cash}-500$ at the tenant's turn in the queue. All comparisons below use that turn's visible alternatives, including the suburbs, with the incumbent renewal separate.
+Use zero when there is no feasible project. Monthly bargaining uses the household's visible alternative homes and the suburban option. The incumbent renewal is valued at its actual offered rent.
 
 \begin{enumerate}
-\item Run the ordinary lease-term choice at $P=0$. If the tenant would leave without compensation, execute that ordinary choice. Otherwise proceed to the paid comparison.
+\item Run the ordinary lease-term choice at $P=0$. If the tenant would leave without compensation, let the ordinary housing choice clear without a transfer. Otherwise proceed to the paid comparison.
 \item In the same lease-term valuation let $V^0$ be the maximum of the incumbent renewal and all visible zero-payment relocations. Find $j^*=\arg\max_j V_{i,L_i}(j,R_j,B;t)$ among relocations. Proceed only when the best is finite and exceeds $V^0+\epsilon$.
 \item Holding this destination fixed, find the least acceptable lump sum
 \begin{equation}
@@ -420,7 +420,7 @@ The \$500 is an owner turnover expense. Recheck $B\le K_{\rm cash}-500$ at the t
  V_{i,L_i}(j^*,R_{j^*},P;t)>-\infty\}.\label{eq:hh-ask}
 \end{equation}
 The solver returns zero when admissible, bisects to find the first finite-valued portion of the interval if necessary, then uses Brent's method with absolute tolerance $10^{-7}$ dollars and relative tolerance $10^{-12}$.
-\item With $B>P_{\min}$ the agreed amount is $P^*=P_{\min}+0.5(B-P_{\min})$. Execute only if it beats $V^0+\epsilon$ at that payment and the lease, funding and destination checks still pass. The owner pays $P^*+500$ immediately, and the tenant receives a modeled income stream of $P^*/A_{240}$ per month beginning in the execution month. Record the completed lump sum for transfer accounting. If bargaining fails, return to the ordinary zero-payment choice.
+\item With $B>P_{\min}$ the agreed amount is $P^*=P_{\min}+0.5(B-P_{\min})$. A utility improvement exceeding $\epsilon$ at that payment gives a provisional agreement. It closes if the portfolio funds an eligible use and the destination is available. The owner pays $P^*+F$ and any construction invoice immediately, and the tenant receives a modeled income stream of $P^*/A_{240}$ per month beginning in the execution month. Record the completed lump sum for transfer accounting. If bargaining fails, return to the ordinary zero-payment choice.
 \end{enumerate}
 
 \section{Landlord information, prices and investment}\label{sec:owners}
@@ -530,16 +530,20 @@ At notice, forecast the two alternatives from the renewal effective date. Let $r
 Here $[x]_+=\max(0,x)$. For a perpetual successor cap use a bracketed scalar root (absolute rent tolerance $10^{-7}$). The renewal offer is
 \begin{equation}
  \label{eq:owner-renewal} r_{\rm renewal}=\min\{c_{\rm renewal},\,
-   \max(r_{\rm current},0.95\min(r_e,r^*))\}.
+   \max(r_{\rm current},(1-d)\min(r_e,r^*))\}.
 \end{equation}
-Set the discounted basis to zero if no replacement ask is feasible. The first signed year is conditional on acceptance in this calculation. The tenant makes the actual acceptance decision. On a real departure the owner obtains a fresh listing quote.
+Here $d$ is the renewal risk discount (\texttt{pricing.risk\_discount}, default $0.02$). Set the discounted basis to zero if no replacement ask is feasible. The first signed year is conditional on acceptance in this calculation. The tenant makes the actual acceptance decision. On a real departure the owner obtains a fresh listing quote.
 
-When buyouts are permitted, at an eligible expiry compute both release and incumbent-stay operating PV over $H=240$, using the selected pricing rule and the actual renewal offered. A positive offer to a tenant who would otherwise stay is limited by
+At an eligible expiry let $V^S_H$ denote the value of renewing, $V^0_H$ the value of reletting as is and $V^j_{h_j}$ the value of renovation $j$ followed by reletting. Each path includes expected rental receipts, vacancy, operating costs and any future withdrawal use. The renovation path also includes construction, tax during construction and the invoice. For $H=240$ and the project's own horizon $h_j$ of 120 or 240 months, the gross gains before paying for possession are
+\begin{align}
+ G_0 &= V^0_H-V^S_H,\\
+ G_j &= G_0 + V^j_{h_j}-V^0_{h_j}.
+\end{align}
+After the tenant negotiates $P^*$ at the common bid in equation~\eqref{eq:hh-bid}, the owner's ranking value and required spendable cash for use $j$ are
 \begin{equation}
- B_{\max}=\max\{0,\min(\Pi_{240}^{\rm release}-\Pi_{240}^{\rm stay},
-                                  \text{owner cash})-500\}.
+ \Delta^{B}_j=G_j-P^*-F,\qquad C^{B}_j=P^*+F+I_j.
 \end{equation}
-The \$500 turnover charge and the lump sum both require funding. An ordinary voluntary departure proceeds without a buyout. Tenant search and bargaining determine whether a positive bid produces payment.
+The chosen use starts as soon as the funded release gives the owner possession.
 
 \subsection{Entry, re-entry and project choice}
 Let $\rho_j$ be the fixed share for original stock and zero for every standard reserve, including converted reserves. Its gross monthly outside-use value is $O_u=\rho_jF(q_u)$ at projected condition. This is an opportunity value. Rental cash accounts record the cash carrying charge separately. The horizon value of staying in alternative use is
@@ -566,15 +570,15 @@ Compare this value with the best feasible alternative over the \emph{same} $H_k$
  \label{eq:owner-project} \Delta_k=E^k_{H_k}-\max_{a\in\mathcal A_j}E^a_{H_k},
  \qquad z_k=\Delta_k/A_{H_k}.
 \end{equation}
-With interval $D=12$, the most recent reserve valuation month in decision month $t\ge1$ is $s(t)=1+D\lfloor(t-1)/D\rfloor$. At $s=1,13,25,\ldots$ compute all dormant-unit target NPVs $\Delta_{o,j,q}(s)$ using the unit owner's information $\mathcal I_{o,s}$, even for targets the owner cannot yet fund. Retain the schedule through the year, including unprofitable targets and reasons for infeasibility. For a monthly capital decision use $\Delta_{o,j,q}(s(t))$ for a dormant reserve and the current $\Delta_k(t)$ for an eligible project on admitted stock. Among positive-NPV projects within the owner's remaining cash, choose the largest incremental dollar NPV, breaking ties by lower invoice, unit identifier and physical gain. Debit the invoice (or put it in escrow at notice), remove that unit's other options, and repeat. A cheaper target for any still-uncommitted unit can qualify after a more expensive proposal is passed over. $z_k$ is a reported annuity equivalent. Construction and units at either end of a signed future move are ineligible for another project. An occupied project must be announced instead of renewal one month before expiry. The alternative permits ordinary rental income throughout months that construction would displace. This supplies the lost-rent cost once in the cash-flow difference.
+With interval $D=12$, the most recent reserve valuation month in decision month $t\ge1$ is $s(t)=1+D\lfloor(t-1)/D\rfloor$. At $s=1,13,25,\ldots$ compute all dormant-unit target NPVs $\Delta_{o,j,q}(s)$ using the unit owner's information $\mathcal I_{o,s}$, even for targets the owner cannot yet fund. Retain the schedule through the year, including unprofitable targets and reasons for infeasibility. For a monthly capital decision use $\Delta_{o,j,q}(s(t))$ for a dormant reserve and the current $\Delta_k(t)$ for an eligible project on admitted stock. Include each negotiated buyout use with gain $\Delta^{B}_j$ and outlay $C^{B}_j$. Among positive gains the owner can fund, choose the largest incremental dollar NPV, breaking ties by lower total outlay and then unit identifier. Debit the full commitment, remove conflicting choices for that property, and repeat until no eligible project fits the remaining cash. A cheaper target for any still-uncommitted unit can qualify after a more expensive proposal is passed over. $z_k$ is a reported annuity equivalent. Construction and units at either end of a signed future move are ineligible for another project. Unilateral work on an occupied apartment requires a funded notice one month before expiry. A consenting tenant can also give up possession under a funded buyout at expiry. The alternative permits ordinary rental income throughout months that construction would displace. This supplies the lost-rent cost once in the cash-flow difference.
 
 \section{Order of events within a month}\label{sec:order}
 Month zero sets the allocation. Before the first paid month the model issues advance renewal or funded renovation notices for immediately upcoming expiries and allows the corresponding advance searches. In each paid month the following sequence determines what an agent can observe and when a unit can earn rent.
 \begin{enumerate}
 \item Advance the clock. Record the opening leases and eligible expiries for eventual retention outcomes. Initialize the month's owner appraisal. Update buyout installment expirations. The optional historical lifecycle can also release households. Apply scheduled wear, complete due construction, and reassess the rent-based tax if due.
 \item Generate potential arrivals. Execute previously signed reservations or bargains whose move date has arrived, checking eligibility, affordability and availability. Update neighborhood composition and the owner appraisal's occupied-unit data.
-\item Review long vacancies for withdrawal. Honor funded construction notices and evaluate new projects against available owner cash. Refresh occupied comparables after construction decisions. Using the market snapshot, consider re-entry of previously withdrawn units, direct admission of any physically eligible reserve units, and the pricing of vacancies. In the standard city all new reserve admissions occur through funded full renovations.
-\item Assemble expiry offers and one-month-ahead notices. Update the suburban price and identify funded buyout offers. Record owners' pre-search observations. Process eligible households in one random order with binding destination reservations and immediate updates of remaining availability.
+\item Review long vacancies for withdrawal and honor funded construction notices. Appraise eligible projects and retrieve the annual reserve schedule. Identify re-entry opportunities and price eligible public vacancies. All policies post provisional vacancy offers and set the suburban quote before allocating new capital for the month. All standard reserve admissions require a funded full renovation.
+\item Prepare expiry and notice terms and the suburban quote. Owners observe public listings. Where owners can bid for possession, the shared random household order establishes provisional destinations and negotiated payments. Clear owner capital budgets using those payments. An owner can commit works on their vacant unit before a prospective tenant signs there. If this invalidates a buyout, release its funds and reconsider affordable projects. Publish binding renewal or construction notices, then complete ordinary matching in the same household order using the same listing priorities on the remaining inventory. A funded buyout pays once and extinguishes that household's conditional claim.
 \item Record realized retention, close listing rounds, and update each owner's beliefs using observable outcomes. Review newly released units, archive departures, then update neighborhood composition from the final leases. Collect the month's rents and pay operating expenses, compute realized household utility, and record unit, household and landlord histories. Ordinary departures during the search queue generally release the former dwelling for the next month. Execution of an ordinary move booked in advance schedules the former home for the following month.
 \end{enumerate}
 There is one household per occupied unit and at most one binding claim on any vacant destination. A reservation can remove a unit from search while it is still vacant for rent collection. This difference also enters the owner's expected timing of cash receipts.
